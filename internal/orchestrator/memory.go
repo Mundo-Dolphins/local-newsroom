@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/correctionmemory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/entitymemory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/memorystore"
 )
@@ -111,6 +112,7 @@ func MemoryFromConfig(cfg *config.Config) MemoryConfig {
 // storeMemoryService implements MemoryService over an entitymemory.Store.
 type storeMemoryService struct {
 	store       *entitymemory.Store
+	corrections *correctionmemory.Service
 	maxEntities int
 	now         time.Time
 }
@@ -136,6 +138,7 @@ func NewMemoryService(ctx context.Context, cfg MemoryConfig) (MemoryService, err
 	}
 	svc := &storeMemoryService{
 		store:       store,
+		corrections: correctionmemory.NewService(store.Store(), nil),
 		maxEntities: cfg.MaxEntities,
 		now:         time.Now().UTC(),
 	}
@@ -184,19 +187,55 @@ func projectMentions(topic string) []entitymemory.Mention {
 func (s *storeMemoryService) PlannerHints(ctx context.Context, topic string) (string, []string, error) {
 	mentions := projectMentions(topic)
 	_, ids := s.store.ResolveMentions(mentions)
-	if len(ids) == 0 {
+	entityHints := ""
+	if len(ids) > 0 {
+		entityHints = s.store.RenderPlannerHints(mentions, s.now, s.maxEntities)
+	}
+	correctionBlock := s.correctionBlock(ctx, mentions, false)
+	if entityHints == "" && correctionBlock == "" {
 		return "", nil, nil
 	}
-	return s.store.RenderPlannerHints(mentions, s.now, s.maxEntities), ids, nil
+	return entityHints + correctionBlock, ids, nil
 }
 
 func (s *storeMemoryService) ResearcherHints(ctx context.Context, topic string) (string, []string, error) {
 	mentions := projectMentions(topic)
 	_, ids := s.store.ResolveMentions(mentions)
-	if len(ids) == 0 {
+	entityHints := ""
+	if len(ids) > 0 {
+		entityHints = s.store.RenderResearcherHints(mentions, s.now, s.maxEntities)
+	}
+	correctionBlock := s.correctionBlock(ctx, mentions, true)
+	if entityHints == "" && correctionBlock == "" {
 		return "", nil, nil
 	}
-	return s.store.RenderResearcherHints(mentions, s.now, s.maxEntities), ids, nil
+	return entityHints + correctionBlock, ids, nil
+}
+
+// correctionBlock renders the verification-priority block from factual
+// corrections (issue #150) matching the topic's mentions. A failing or
+// unavailable correction query degrades to no block: corrections are
+// advisory context, never a dependency of the research pipeline.
+func (s *storeMemoryService) correctionBlock(ctx context.Context, mentions []entitymemory.Mention, researcher bool) string {
+	if s.corrections == nil {
+		return ""
+	}
+	texts := make([]string, 0, len(mentions))
+	for _, m := range mentions {
+		texts = append(texts, m.Text)
+	}
+	hints, err := s.corrections.Hints(ctx, correctionmemory.Filter{Mentions: texts})
+	if err != nil || len(hints) == 0 {
+		return ""
+	}
+	block := correctionmemory.RenderPlannerBlock(hints)
+	if researcher {
+		block = correctionmemory.RenderResearcherBlock(hints)
+	}
+	if block == "" {
+		return ""
+	}
+	return "\n\n" + block
 }
 
 // Entities returns the full records for the given IDs (for the no-bypass
