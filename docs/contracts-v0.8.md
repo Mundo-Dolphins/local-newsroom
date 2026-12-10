@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -164,6 +164,44 @@ recipe. The CLI (`newsroom recipes recommend --topic ... [--url ...]
 and reminds the operator to accept one explicitly. If the memory store is
 unavailable, the execution-memory signal is skipped — the ranking
 degrades gracefully and never fails.
+
+## Composable editorial workflows (issue #165)
+
+`internal/workflows` defines the workflow **contract** (contract only —
+orchestration is issue #166). A workflow composes multiple independent
+recipes around one event/topic (e.g. a postgame workflow producing game
+analysis, a snap-count thread, a press-conference summary and an injury
+follow-up).
+
+Document shape (schema `"1"`):
+
+- `id`, `title`, `version` — the workflow's own identity; version is a
+  bounded, required identifier.
+- `inputs` — declared workflow inputs (unique kebab-case names, types
+  string/int/number/bool/date, `required`, `default`).
+- `steps` — child recipe invocations as a DAG: each step pins its child
+  (`recipe_id` + **required** `recipe_version`), maps child inputs via
+  `from` (workflow input) or `from_step` (a named output of a declared
+  dependency — cross-step consumption must appear in `depends_on`), and
+  marks the run `required` or optional.
+- `shared_research.mode` — `isolated` (default: every step researches on
+  its own) or `shared` (research context may be reused by dependents;
+  advisory context, never evidence).
+- `outputs` — named artifacts referencing producing steps.
+- `combine` — absent means outputs stay **separate**; combining into one
+  artifact is only ever explicit.
+- `failure_policy` — `on_required_failure` (default `halt`) and
+  `on_optional_failure` (default `continue`).
+
+Validation (`Workflow.Validate`): structural checks, bounds
+(1..16 steps, 16 inputs/outputs, 16 mappings per step), input-mapping
+reference checks, and DAG validation via Kahn's algorithm — unknown
+dependencies and **cycles are rejected** (self-dependency included).
+`DeriveWorkflowID` content-addresses the document (`workflow-<16 hex>`,
+excluding the derived field itself).
+
+**Child recipes keep their own completeness/factual rules** — a step can
+neither relax nor strengthen what its pinned recipe enforces.
 
 ## What is deliberately NOT here
 
