@@ -24,6 +24,7 @@ import (
 //     (structure is all-or-nothing — a partial structure merge would be
 //     silently surprising); missing_policy and unit text fields follow the
 //     field-level rule;
+//   - datasets: merged by id (author wins per id), like inputs;
 //   - examples: union (common first, then author), deduplicated.
 //
 // The author layer may declare only a SUBSET of the fields the common layer
@@ -85,6 +86,11 @@ func merge(common, author *Recipe) *Recipe {
 	// Blueprint: units replace wholesale; policy is field-level.
 	out.Blueprint = mergeBlueprint(common.Blueprint, author.Blueprint)
 
+	// Datasets: merged by id (author wins per id), like inputs — a
+	// specialization replaces the datasets it re-declares and keeps the
+	// ones it does not mention.
+	out.Datasets = mergeDatasets(common.Datasets, author.Datasets)
+
 	// Examples: ordered union, deduplicated.
 	seen := make(map[string]bool)
 	ex := make([]string, 0, len(common.Examples)+len(author.Examples))
@@ -98,6 +104,31 @@ func merge(common, author *Recipe) *Recipe {
 
 	out.ID = common.ID // id is fixed by the file name; both layers must agree
 	return &out
+}
+
+func mergeDatasets(common, author []DatasetSpec) []DatasetSpec {
+	if len(author) == 0 {
+		return common
+	}
+	merged := make([]DatasetSpec, 0, len(common)+len(author))
+	authorByID := make(map[string]DatasetSpec, len(author))
+	for _, ds := range author {
+		authorByID[ds.ID] = ds
+	}
+	for _, ds := range common {
+		if a, ok := authorByID[ds.ID]; ok {
+			merged = append(merged, a)
+			delete(authorByID, ds.ID)
+			continue
+		}
+		merged = append(merged, ds)
+	}
+	for _, ds := range author { // preserve author order for author-only
+		if _, ok := authorByID[ds.ID]; ok {
+			merged = append(merged, ds)
+		}
+	}
+	return merged
 }
 
 func mergeSourcePolicy(common, author *SourcePolicy) *SourcePolicy {
