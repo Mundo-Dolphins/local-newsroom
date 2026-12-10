@@ -1,0 +1,325 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Mundo-Dolphins/local-newsroom/internal/archive"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/archiverev"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor/html"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/fetcher"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/finalchecker"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/followup"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/orchestrator"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/planner"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/profiles"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/renderers"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/searxng"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/verifier"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/writer"
+)
+
+// The run planning layer is UI-agnostic (issue #172): the CLI, the TUI, and
+// any future front end (e.g. `newsroom serve`) share this single wiring of
+// configuration resolution and stage-service construction. No pipeline logic
+// is duplicated between front ends.
+
+type runResolved struct {
+	llmBaseURL        string
+	llmModel          string
+	llmAPIKey         string
+	llmTimeout        float64
+	searchBaseURL     string
+	searchLanguage    string
+	searchTimeRange   string
+	searchMaxQueries  int
+	searchResults     int
+	maxSources        int
+	fetchTimeout      float64
+	fetchMaxSize      int
+	fetchMaxWords     int
+	archiveDB         string
+	archiveSet        bool
+	archiveTopK       int
+	memoryEnabled     bool
+	memorySet         bool
+	memoryDBPath      string
+	memoryMaxEntities int
+	profilesRoot      string
+	profilesName      string
+	profilesNameSet   bool
+	bundleRoot        string
+	publication       string
+	language          string
+	languageSource    string
+	temperature       float64
+	maxTokens         int
+	tone              string
+	format            string
+	formatSource      string
+	quality           float64
+}
+
+// newLLMClient builds the shared OpenAI-compatible LLM client from the
+// resolved run settings.
+func (r *runResolved) newLLMClient() *llm.OpenAICompatClient {
+	return llm.NewClient(llm.Config{
+		BaseURL:         r.llmBaseURL,
+		Model:           r.llmModel,
+		APIKey:          r.llmAPIKey,
+		Timeout:         time.Duration(r.llmTimeout * float64(time.Second)),
+		Temperature:     r.temperature,
+		MaxOutputTokens: r.maxTokens,
+	})
+}
+
+// serviceInputs carries the resolved inputs for stage service construction.
+type serviceInputs struct {
+	llm            *llm.OpenAICompatClient
+	resolved       *runResolved
+	followUp       bool
+	archiveEnabled bool
+	profile        profiles.Injector
+	// recipe (v0.6) is the resolved editorial recipe for a recipe run (nil
+	// for standard runs); recipeInputs are its resolved input values.
+	recipe       *recipes.Resolved
+	recipeInputs []recipes.ResolvedInput
+}
+
+// buildRunServices constructs the production stage services and returns the
+// completed orchestrator config. followUp and archiveEnabled gate the
+// optional services (they mirror what the run's manifest snapshot records,
+// so a resumed run builds the same stack).
+func buildRunServices(ctx context.Context, cfg orchestrator.Config, in serviceInputs) (orchestrator.Config, error) {
+	_ = ctx
+	r := in.resolved
+
+	plannerService, err := planner.New(orchestrator.NewPlannerClient(in.llm, r.llmModel), r.llmModel, planner.Config{
+		MaxQueries:      r.searchMaxQueries,
+		Temperature:     r.temperature,
+		MaxOutputTokens: r.maxTokens,
+	})
+	if err != nil {
+		return cfg, fmt.Errorf("planner: %w", err)
+	}
+	cfg.Planner = plannerService
+
+	if r.searchBaseURL != "" {
+		provider, err := searxng.NewProvider(&searxng.Config{
+			BaseURL:   r.searchBaseURL,
+			UserAgent: "local-newsroom/0.5",
+		})
+		if err != nil {
+			return cfg, fmt.Errorf("search provider: %w", err)
+		}
+		cfg.SearchProvider = provider
+		cfg.Discovery = discovery.NewDiscovery(plannerService, provider, discovery.Config{
+			MaxSearchQueries:         r.searchMaxQueries,
+			ResultsPerQuery:          r.searchResults,
+			MaxCandidates:            cfg.MaxSources,
+			EnableDuplicateReporting: true,
+		})
+	}
+
+	cfg.Fetcher = orchestrator.NewFetchAdapter(fetcher.NewClient(fetcher.Config{
+		Timeout:   time.Duration(r.fetchTimeout * float64(time.Second)),
+		MaxSize:   int64(r.fetchMaxSize),
+		UserAgent: "local-newsroom/0.5",
+	}))
+	cfg.Extractor = orchestrator.NewExtractAdapter(html.New(extractor.Config{
+		MaxWordCount:       r.fetchMaxWords,
+		MaxPlainTextLength: 1024 * 1024,
+		MaxTitleLength:     1000,
+	}))
+
+	// Editorial memory (v0.7, issue #145): the memory is opt-in. When
+	// enabled, the orchestrator's MemoryService projects bounded hints from
+	// the memory database into the planner and researcher prompts; the
+	// final-check no-bypass guard (finalchecker) applies regardless, so a
+	// hinted value can never enter the artifact as a verified claim.
+	//
+	// A missing or unreadable database degrades to pre-memory behavior:
+	// the run continues without hints and a warning is recorded (the run's
+	// stage warning mechanism carries it through the manifest). The memory
+	// service is the single reader of the database for the run, so its
+	// Close (deferred by the caller) releases the SQLite handle.
+	if r.memoryDBPath == "" {
+		r.memoryDBPath = "./.newsroom/memory"
+	}
+	if r.memoryEnabled {
+		mc := orchestrator.MemoryConfig{
+			Enabled:     r.memoryEnabled,
+			DBPath:      r.memoryDBPath,
+			MaxEntities: r.memoryMaxEntities,
+		}
+		svc, err := orchestrator.NewMemoryService(ctx, mc)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: editorial memory could not be opened (%s); continuing without memory hints\n", err.Error())
+		} else {
+			cfg.Memory = svc
+			cfg.MemoryClose = svc.Close
+		}
+	}
+
+	// The researcher's memory-hint block is projected per call (the
+	// orchestrator's research stage), not baked into the client config:
+	// this keeps a config-level MemoryHints empty so a bare Generate (e.g.
+	// from follow-up research) never carries hints silently.
+	cfg.Research, err = researcher.New(in.llm, r.llmModel, researcher.ClientConfig{
+		Temperature:     r.temperature,
+		MaxOutputTokens: r.maxTokens,
+		Instructions:    recipeResearchInstructions(in.recipe),
+	})
+	if err != nil {
+		return cfg, fmt.Errorf("researcher: %w", err)
+	}
+
+	// The content planner for a recipe run (nil for standard runs): it
+	// turns the recipe's blueprint into the content plan the write stage
+	// persists and enforces.
+	cfg.ContentPlanner, err = buildContentPlanner(in.llm, r.llmModel, in.recipe)
+	if err != nil {
+		return cfg, fmt.Errorf("content planner: %w", err)
+	}
+	_ = in.recipeInputs
+
+	cfg.Verify, err = verifier.New(in.llm, r.llmModel, verifier.VerifierConfig{
+		Temperature:     0,
+		MaxOutputTokens: r.maxTokens,
+	})
+	if err != nil {
+		return cfg, fmt.Errorf("verifier: %w", err)
+	}
+
+	writerConfig := writer.WriterConfig{
+		Temperature:        r.temperature,
+		MaxOutputTokens:    r.maxTokens,
+		Language:           r.language,
+		Tone:               r.tone,
+		RecipeInstructions: recipeWriterInstructions(in.recipe),
+	}
+	if in.profile != nil {
+		writerConfig.ProfileInjector = in.profile
+	}
+	// The writer produces the artifact shape the render stage expects: the
+	// run's output format maps directly onto the artifact type, so a
+	// --format thread run gets a thread artifact (with posts) and --format
+	// hybrid gets both body and posts. cfg.Format carries the run's format:
+	// the current configuration for a new run, and the run's recorded
+	// snapshot for a resume (see formatForResume), which keeps the writer
+	// and the render stage in agreement across a format change.
+	switch cfg.Format {
+	case orchestrator.FormatThread:
+		writerConfig.ArtifactType = string(contracts.ArtifactTypeThread)
+	case orchestrator.FormatHybrid:
+		writerConfig.ArtifactType = string(contracts.ArtifactTypeHybrid)
+	default:
+		writerConfig.ArtifactType = string(contracts.ArtifactTypeArticle)
+	}
+	writeService, err := writer.New(in.llm, r.llmModel, writerConfig)
+	if err != nil {
+		return cfg, fmt.Errorf("writer: %w", err)
+	}
+	cfg.Write = orchestrator.NewWriteAdapter(writeService)
+
+	cfg.Check, err = finalchecker.New(in.llm, r.llmModel, finalchecker.CheckerConfig{
+		Temperature: 0,
+		Language:    r.language,
+	})
+	if err != nil {
+		return cfg, fmt.Errorf("final checker: %w", err)
+	}
+
+	cfg.Markdown = renderers.NewMarkdownRenderer()
+	cfg.Thread = renderers.NewThreadRenderer()
+
+	if in.archiveEnabled {
+		if r.archiveDB == "" {
+			return cfg, errors.New("archive retrieval is enabled for this run but no archive database is configured (archive.db_path)")
+		}
+		sqliteStore, err := archive.NewSQLiteStore(r.archiveDB)
+		if err != nil {
+			return cfg, fmt.Errorf("opening archive: %w", err)
+		}
+		cfg.Archive = orchestrator.NewArchiveAdapter(archiverev.New(archiverev.Config{
+			ArchiveStore:       sqliteStore,
+			MaxArchivedSources: cfg.ArchiveTopK,
+		}))
+	}
+
+	if in.followUp {
+		if cfg.SearchProvider == nil {
+			return cfg, errors.New("follow-up is enabled for this run but no search provider is configured (search.base_url)")
+		}
+		cfg.FollowUp = orchestrator.NewFollowUpService(
+			followup.New(followup.FollowUpConfig{TimeNow: time.Now}),
+			cfg.Planner,
+			cfg.SearchProvider,
+			cfg.Fetcher,
+			cfg.Extractor,
+			cfg.Research,
+		)
+	}
+
+	// Editorial memory (v0.7, issue #145): the memory is opt-in. When
+	// enabled, the orchestrator's MemoryService projects bounded hints from
+	// the memory database into the planner and researcher prompts; the
+	// final-check no-bypass guard (finalchecker) applies regardless, so a
+	// hinted value can never enter the artifact as a verified claim.
+	//
+	// A missing or unreadable database degrades to pre-memory behavior:
+	// the run continues without hints and a warning records the reason. The
+	// memory service is also the single reader of the database for the run,
+	// so its Close (deferred by the caller) releases the SQLite handle.
+	if r.memoryDBPath == "" {
+		r.memoryDBPath = "./.newsroom/memory"
+	}
+	mc := orchestrator.MemoryConfig{
+		Enabled:     r.memoryEnabled,
+		DBPath:      r.memoryDBPath,
+		MaxEntities: r.memoryMaxEntities,
+	}
+	if r.memoryEnabled {
+		svc, err := orchestrator.NewMemoryService(ctx, mc)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: editorial memory could not be opened (%s); continuing without memory hints\n", err.Error())
+		} else {
+			cfg.Memory = svc
+			cfg.MemoryClose = svc.Close
+		}
+	}
+	return cfg, nil
+}
+
+// dedupeURLs removes duplicate and empty URLs, preserving order.
+func dedupeURLs(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, u := range in {
+		u = strings.TrimSpace(u)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	return out
+}
+
+// maxSourcesOrDefault applies the default source bound.
+func maxSourcesOrDefault(n int) int {
+	if n <= 0 {
+		return orchestrator.DefaultMaxSources
+	}
+	return n
+}

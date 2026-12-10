@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"encoding/json"
@@ -29,7 +29,7 @@ func recipeRoot(r *runResolved, preset *editorial.Preset) string {
 // explicit --recipe-author wins, then the run's profile author (the author
 // segment of --profile), then the profiles.name setting when it names a
 // simple author.
-func recipeAuthor(r *runResolved, intent runIntent) string {
+func recipeAuthor(r *runResolved, intent Intent) string {
 	if a := strings.TrimSpace(intent.RecipeAuthor); a != "" {
 		return a
 	}
@@ -63,7 +63,7 @@ func recipeAuthor(r *runResolved, intent runIntent) string {
 // The resolved document itself is written into the run directory by the
 // discovery stage; nothing about it lands in the manifest beyond the bounded
 // reference.
-func resolveRecipe(r *runResolved, preset *editorial.Preset, intent runIntent) (*run.Recipe, *recipes.Resolved, []recipes.ResolvedInput, runIntent, error) {
+func resolveRecipe(r *runResolved, preset *editorial.Preset, intent Intent) (*run.Recipe, *recipes.Resolved, []recipes.ResolvedInput, Intent, error) {
 	id := strings.TrimSpace(intent.RecipeID)
 	if id == "" {
 		return nil, nil, nil, intent, fmt.Errorf("an empty recipe id was selected")
@@ -257,4 +257,12 @@ func buildContentPlanner(llm *llm.OpenAICompatClient, model string, res *recipes
 		return nil, nil
 	}
 	return contentplan.New(llm, model, contentplan.DefaultConfig())
+}
+
+// shortHash renders a content hash for a warning message (bounded width).
+func shortHash(h string) string {
+	if len(h) > 12 {
+		return h[:12] + "\u2026"
+	}
+	return h
 }
