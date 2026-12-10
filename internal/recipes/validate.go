@@ -94,13 +94,18 @@ func (r *Recipe) validate(strict bool) error {
 			return err
 		}
 	}
+	if len(r.Datasets) > 0 {
+		if err := validateDatasets(r.ID, r.Blueprint, r.Datasets); err != nil {
+			return err
+		}
+	}
 	if err := validateExamples(r.ID, r.Examples); err != nil {
 		return err
 	}
 	// A merged recipe must carry at least one constraint to be a recipe at
 	// all (a layer file may declare none, because it inherits the rest).
-	if strict && len(r.Inputs) == 0 && r.Source == nil && r.Research == nil && r.Blueprint == nil && r.Examples == nil && r.OutputFormat == "" {
-		return invalid("recipe", "recipe declares no inputs, source policy, research spec, blueprint, examples, or output format")
+	if strict && len(r.Inputs) == 0 && r.Source == nil && r.Research == nil && r.Blueprint == nil && r.Datasets == nil && r.Examples == nil && r.OutputFormat == "" {
+		return invalid("recipe", "recipe declares no inputs, source policy, research spec, blueprint, datasets, examples, or output format")
 	}
 	return nil
 }

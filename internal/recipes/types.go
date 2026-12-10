@@ -108,6 +108,10 @@ const (
 	MaxUnits       = 32
 	MaxEntityField = 32
 
+	// MaxDatasets bounds the number of structured datasets a recipe may
+	// declare (v0.8). Datasets are declarations, not executable logic.
+	MaxDatasets = 8
+
 	// EngineMaxQueries is the engine's hard ceiling on planned search
 	// queries (planner config range). Recipe budgets clamp to it.
 	EngineMaxQueries = 10
@@ -159,6 +163,11 @@ type Recipe struct {
 	// Blueprint declares the ordered semantic units the output must carry
 	// (see [Blueprint]).
 	Blueprint *Blueprint `yaml:"blueprint,omitempty" json:"blueprint,omitempty"`
+
+	// Datasets declares the structured research datasets the recipe needs
+	// (v0.8; see [DatasetSpec]). Declarations only: the recipe never
+	// contains expressions or executable logic.
+	Datasets []DatasetSpec `yaml:"datasets,omitempty" json:"datasets,omitempty"`
 
 	// Examples are base-relative paths to example documents appended to the
 	// writer prompt (profile-example size limits apply).

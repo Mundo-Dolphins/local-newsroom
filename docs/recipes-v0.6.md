@@ -139,6 +139,34 @@ blueprint:                     # optional; the output the artifact must implemen
       title: "{entity.name} — {entity.record}"
       fields: [name, record]
 
+datasets:                      # optional (v0.8); the structured research datasets
+  - id: division-standings     # kebab-case; unique within the recipe (max 8 datasets)
+    title: Division standings
+    description: one row per division team
+    fields:                    # 1..32 fields; types from the v0.8 dataset contracts
+      - key: team              # snake_case field key
+        type: string           # string | number | bool | date | list | entity | ref
+        item_type: string      # list fields only (no nested lists)
+        label: Team
+        required: true         # must be present in every row (a declaration)
+        unique: true           # single-field uniqueness shorthand
+    unique_keys:               # composite uniqueness keys over field keys
+      - [team, wins]
+    cardinality:               # row-count expectation
+      mode: minimum            # minimum | exact | derived (derived needs group_by)
+      count: 4
+    completeness:              # per-row completeness expectations
+      min_sources_per_row: 1   # 0..50; every row must cite at least N sources
+    order_by:                  # declarative ordering expectation
+      field: wins              # must be a declared field
+      direction: desc          # asc | desc
+    group_by: clinched         # optional; must be a declared field
+    validation:
+      severity: warning        # error (default; findings fail) | warning (report only)
+    output_unit:               # optional; maps the dataset to a blueprint unit
+      role: standings          # must reference a declared blueprint unit role
+      required: true
+
 examples:                      # 0..8 base-relative paths; content becomes writing guidance
   - examples/afc-east-week-2.md
 ```
@@ -147,6 +175,22 @@ All free-text fields have conservative length caps; files are capped at 64KB;
 unknown YAML fields fail the load (`KnownFields`); literal secrets fail the
 load (the shared `config.ValidateSecretKeys` scan); example paths must be
 base-relative without `..`.
+
+### Dataset declarations (v0.8)
+
+`datasets:` declares the structured research datasets the recipe needs —
+rosters, schedules, standings, transaction lists. A declaration is
+classically data-only: identifiers, field lists, counts and metadata. There
+are **no expressions and no executable logic**; field types come straight
+from the v0.8 dataset contracts
+([`docs/contracts-v0.8.md`](contracts-v0.8.md)), and every declaration is
+translated to a `contracts.DatasetSchema` and validated through the
+contract's own `Validate` at load time — an invalid dataset declaration
+fails the recipe load with an actionable message.
+
+Merge rule: datasets merge **by id** (the author layer replaces the
+ datasets it re-declares and keeps the ones it does not mention) — the same
+precedence as `inputs:`.
 
 ### Run inputs
 
@@ -216,6 +260,8 @@ $ newsroom run --recipe <id> [--recipe-author NAME] [--input name=value ...]
   renders, no plan computes, no manifest field serializes.
 - Everything additive and optional; the standard writer/discovery/researcher
   flows are unchanged (new config fields default to zero values).
+- Recipes without `datasets:` are unaffected: the field is optional and
+  pre-existing recipe files load unchanged.
 - Pre-existing workspaces, archives, and manifests load unchanged.
 
 **Non-goals of this issue**: no Mundo Dolphins-specific recipe ships in the
