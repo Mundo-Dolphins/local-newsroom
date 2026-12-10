@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -112,6 +112,17 @@ dataset -> validate -> derive actionable gaps -> targeted follow-up queries
 - **Recipe declarations map directly**: `order_by` → ordering rule, `completeness.min_sources_per_row` → the engine's new `row-source-minimum` rule, field `required` flags → required-field findings.
 - **Review surfacing**: `RenderReport` prints the verdict with missing rows (`missing rows: N`), missing fields (`row/field`) and every finding; `PersistGate` writes the gate status as a deterministic JSON artifact for the run's durable record.
 - **Backward compatible**: recipes without `datasets:` pass the gate untouched (no decisions, PASS).
+
+## Mapping validated datasets into output units (issue #161)
+
+[`internal/datasetunits`](../internal/datasetunits/) is the deterministic bridge between validated dataset rows/groups and semantic content-plan units — repeated formats no longer rely on the Writer remembering cardinality from prose.
+
+- **One unit per row**: every dataset row produces exactly one row unit (declared role, entity name from a declared field, deterministic rendered field values, row provenance carried into `ClaimIDs`/`SourceIDs`).
+- **Grouped units**: grouping by a field produces one unit per group (e.g. a standings unit with `members` and `rows` counts), ordered by key or a declared order.
+- **Ordered units**: rows sort by a declared field (stable; rows without a comparable value always sort last — ordering never hides data).
+- **Optional summary unit**: one summary unit with row/group counts.
+- **No hidden row loss**: the mapping refuses if the row/unit counts ever diverge (including when the unit count would exceed the content-plan bound); rows with unknown name fields still produce units (entity name falls back to the row ID).
+- **Deterministic plans**: `BuildPlan` produces a validated `contracts.ContentPlan` whose `StableID` is content-addressed — identical inputs produce identical plans. The Writer still writes prose; the required semantic units are precomputed.
 
 ## What is deliberately NOT here
 
