@@ -1,0 +1,81 @@
+# Local Newsroom Structured Research Dataset Contracts (v0.8)
+
+Version: v0.8 (Structured research dataset domain contract, issue #155)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction and validation engines are future work
+Updated: 2026-12-10
+
+This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
+
+The contract is implemented in [`internal/contracts/dataset.go`](../internal/contracts/dataset.go). Nothing here performs extraction or validation — `DatasetValidationResult` fixes the SHAPE of a future validation report, not the validation itself.
+
+Two invariants run through every structure:
+
+- **Traceability** — every row keeps its source/claim references, and every field value may carry its own source/claim references. A dataset is as auditable as the dossier it grew from.
+- **Explicitness** — a value's state is `unknown`, `empty` or `present`. The contract never conflates "we do not know", "the value is empty" and "the value is false/zero".
+
+---
+
+## Structures
+
+### `FieldType`
+
+Seven domain-agnostic value types:
+
+| Type | Meaning |
+|---|---|
+| `string` | text value |
+| `number` | numeric value (integers and floats alike) |
+| `bool` | boolean value — a present `false` is distinct from empty and unknown |
+| `date` | calendar date/timestamp value |
+| `list` | ordered list of scalar or reference values (declares `item_type`; no nested lists) |
+| `entity` | domain-agnostic entity reference (kind/name pair, optional resolved stable ID) |
+| `ref` | reference into the run's evidence graph: `source`, `claim` or `document` |
+
+### `FieldDefinition`
+
+One declared field: `key` (machine name, unique within the schema), optional `label`/`description`, `type`, `item_type` (list fields only), `required` (must be present in every row — declaration only; the completeness check is engine work) and `unique` (shorthand for a single-field uniqueness key).
+
+### `UniquenessKey`, `Cardinality`, `SchemaOwner`
+
+- `UniquenessKey` — no two rows may share the same combination of values across `field_keys`.
+- `Cardinality` — row-count expectation: mode `minimum` or `exact` with a non-negative count and an optional `rationale`.
+- `SchemaOwner` — optional recipe attribution (`recipe_id`, `recipe_author`, `recipe_version`). Metadata only: the contract never executes or loads recipes.
+
+### `DatasetSchema`
+
+The versioned declaration of a dataset's shape: `stable_id`, `schema_version` (currently `"1"`), `id`, optional title/description, optional owner, 1..n `fields`, `unique_keys`, optional `row_cardinality`, and `created_at`/`updated_at`. `Validate()` enforces the full structural contract (unique field keys, valid types, list item types, keys referencing declared fields, cardinality sanity, owner recipe, timestamps).
+
+### `FieldValue`
+
+One typed value with an explicit `state`:
+
+- `unknown` — research could not determine the value (a gap in knowledge); carries no payload, may carry a `note` explaining why.
+- `empty` — the research established there is none; carries no payload.
+- `present` — a value was established; exactly one payload member is set for the field's type (`text`, `number`, `boolean`, `date`, `items`, `entity`, `ref`). A present `false`, `0` or `""` is a present value, never an unknown one.
+
+Every value may also carry field-level provenance: `source_ids`, `claim_ids` (canonical `claim-\d+` shape) and an optional `note`.
+
+### `DatasetRow` and `Dataset`
+
+- `DatasetRow` — `row_id`, `values` (field key → `FieldValue`), row-level `source_ids`/`claim_ids` and an optional note.
+- `Dataset` — `stable_id`, `schema_id`, `schema_version`, optional title/topic, `input_research_id` (provenance back into the run's dossier), `rows` (may be empty — the row-count expectation lives in the schema and is checked by the future engine) and `generated_at`.
+
+### `DatasetValidationResult`
+
+The shape of a completeness report: `stable_id`, `dataset_id`, `schema_id`, `validated_at`, `overall_status` (`pass`/`fail`), `expected_rows` (echoed cardinality), `actual_count` and `findings`. Each `DatasetValidationFinding` has a `finding_id`, a machine-readable `code` (e.g. `missing_required`, `duplicate_key`, `unknown_field`, `cardinality_mismatch`), a `severity` (`error`/`warning`/`info`), optional `row_id`/`field_key` narrowing and a human `message`. `Validate()` enforces status/severity consistency: fail iff an error-severity finding exists.
+
+## Stable IDs
+
+`DeriveDatasetID` and `DeriveSchemaID` derive deterministic, content-addressed identifiers (`dataset-<16 hex>`, `schema-<16 hex>`) by hashing the canonical JSON form of the object — map ordering cannot perturb them, and identical content always yields the same ID.
+
+## What is deliberately NOT here
+
+- **No domain concepts.** No league, position, roster or sport vocabulary; fields are named keys, entities are kind/name pairs.
+- **No extraction.** Producing datasets from research is future engine work.
+- **No validation engine.** The result shape is fixed; computing findings is future work (the v0.8 recipe dataset declarations in issue #156 build on this contract).
+
+Related documents:
+
+- [`contracts-v0.7.md`](contracts-v0.7.md) — the editorial memory contracts datasets may cite for entity stable IDs
+- [`contracts-v0.4.md`](contracts-v0.4.md) — the verification pipeline the dataset provenance references (sources, claims)
+- [`memory-and-learning-v0.7.md`](memory-and-learning-v0.7.md) — the memory learning loop the dataset artifact will feed
