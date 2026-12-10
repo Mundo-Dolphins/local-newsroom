@@ -334,6 +334,36 @@ Safety rules honoured:
   simply removes the `d` entry point (graceful degradation, like the
   memory screen).
 
+## Release gate: offline E2E suite (issue #170)
+
+`tests/e2e_v08_test.go` is the v0.8 release gate: a deterministic, fully
+offline suite (scripted LLM responses, fixture evidence, isolated SQLite
+stores, the real binary for the compatibility scenarios). Scenario map:
+
+| # | Scenario | Test |
+|---|----------|------|
+| 1 | recipe declares dataset | `TestE2E_v08_RecipeDeclaresDataset` |
+| 2 | research extracts rows | `TestE2E_v08_ResearchExtractsRows` |
+| 3 | validation catches missing required row | `TestE2E_v08_ValidationCatchesMissingRequired` |
+| 4 | follow-up fills gap | `TestE2E_v08_FollowUpFillsGap` |
+| 5 | completeness gate passes (missing artifact = FAIL) | `TestE2E_v08_CompletenessGate` |
+| 6 | one output unit per row | `TestE2E_v08_OneOutputUnitPerRow` |
+| 7 | recipe golden-case evaluation | `TestE2E_v08_GoldenCaseEvaluation` |
+| 8 | recommendation suggests correct recipe | `TestE2E_v08_RecommendationSuggestsCorrectRecipe` |
+| 9 | user chooses alternative recipe (explicit) | `TestE2E_v08_UserChoosesAlternativeRecipe` |
+| 10 | multi-recipe workflow shares sources | `TestE2E_v08_WorkflowSharesSources` |
+| 11 | child recipe partial failure/resume | `TestE2E_v08_WorkflowPartialFailureResume` |
+| 12 | dataset comparison | `TestE2E_v08_DatasetComparison` |
+| 13 | analytics metrics | `TestE2E_v08_AnalyticsMetrics` |
+| 14 | v0.7 memory compatibility | `TestE2E_v08_V07MemoryCompatible` |
+| 15 | v0.6 publishing compatibility | `TestE2E_v08_V06PublishingCompatible` |
+
+Operator documentation for the eight v0.8 surfaces lives in the sections
+above: datasets and the recipe schema extension (Structures), extraction
+(#157), validation/completeness (#158, #160), the evaluation framework
+(#162, #163), recommendations (#164), workflows (#165, #166), comparisons
+(#167) and analytics (#168).
+
 ## What is deliberately NOT here
 
 - **No domain concepts.** No league, position, roster or sport vocabulary; fields are named keys, entities are kind/name pairs.
