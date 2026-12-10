@@ -476,7 +476,12 @@ func DeriveDatasetID(d *Dataset) string {
 	if d == nil {
 		return ""
 	}
-	return "dataset-" + contentHashString(d)
+	// The derived ID must not depend on itself: hash a copy with the ID
+	// field cleared, so re-deriving is stable and identical content always
+	// yields the same ID.
+	copy := *d
+	copy.StableID = ""
+	return "dataset-" + contentHashString(&copy)
 }
 
 // DeriveSchemaID derives a deterministic, content-addressed identifier for
@@ -485,7 +490,10 @@ func DeriveSchemaID(s *DatasetSchema) string {
 	if s == nil {
 		return ""
 	}
-	return "schema-" + contentHashString(s)
+	// See DeriveDatasetID: the hash excludes the derived ID field itself.
+	copy := *s
+	copy.StableID = ""
+	return "schema-" + contentHashString(&copy)
 }
 
 // contentHashString hashes the canonical JSON encoding of v.
