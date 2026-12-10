@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -123,6 +123,15 @@ dataset -> validate -> derive actionable gaps -> targeted follow-up queries
 - **Optional summary unit**: one summary unit with row/group counts.
 - **No hidden row loss**: the mapping refuses if the row/unit counts ever diverge (including when the unit count would exceed the content-plan bound); rows with unknown name fields still produce units (entity name falls back to the row ID).
 - **Deterministic plans**: `BuildPlan` produces a validated `contracts.ContentPlan` whose `StableID` is content-addressed — identical inputs produce identical plans. The Writer still writes prose; the required semantic units are precomputed.
+
+## Recipe golden-case evaluation (issue #162)
+
+[`internal/recipeeval`](../internal/recipeeval/) is the reusable, offline evaluation framework for editorial recipes:
+
+- **Test assets**: a case YAML declares fixture inputs, fixture sources, fixture evidence claims (canonical `claim-N` ids), expected dataset invariants (min/max rows, required fields), expected content-unit roles (min/max counts), prohibited behaviors (`uncited-unit`, `fabricated-entity`, `dangling-citation`, `speculation`), prohibited substrings and optional golden output characteristics (unit/text-length bounds).
+- **Evaluate**: the `Evaluator` runs cases through an `Executor` (any offline realization — a fake-LLM orchestrator, a recorded replay, or the built-in deterministic `StaticExecutor`) and asserts structural/semantic properties: completeness, factual traceability, structure, dataset provenance and output invariants. **No exact prose matching** — only absence checks and structural assertions.
+- **Results**: a machine-readable `Report` (per-case pass/fail, finding codes localized to dataset/row/field/unit/role, duration, pass rate) with a content-addressed `StableID` — identical outcomes produce identical report IDs — persisted via `PersistReport` as `recipe-eval-<id>.json`.
+- An executor failure fails only its own case; the evaluation never aborts.
 
 ## What is deliberately NOT here
 
