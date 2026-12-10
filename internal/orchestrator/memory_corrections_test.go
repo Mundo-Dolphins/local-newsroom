@@ -23,7 +23,7 @@ func TestStoreMemoryServiceCorrectionPriorities(t *testing.T) {
 	if svc == nil {
 		t.Fatal("expected a memory service for an enabled in-memory store")
 	}
-	defer svc.Close()
+	defer func() { _ = svc.Close() }()
 
 	stored, ok := svc.(*storeMemoryService)
 	if !ok {
