@@ -15,6 +15,7 @@ to the workspace, is resumable after failure or interruption
 
 Full operator guide: [`docs/first-usable-workflow.md`](docs/first-usable-workflow.md)
 v0.6 site & social publication guide: [`docs/operator-guide-v0.6.md`](docs/operator-guide-v0.6.md)
+v0.7 editorial memory & learning loop guide: [`docs/memory-and-learning-v0.7.md`](docs/memory-and-learning-v0.7.md)
 
 ## Configuration
 
