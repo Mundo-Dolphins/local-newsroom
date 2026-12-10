@@ -41,6 +41,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/correctionmemory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/entitymemory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/memorystore"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/recipeexec"
 )
 
 // MemoryService is the orchestrator's view of the editorial memory: bounded,
@@ -57,6 +58,11 @@ type MemoryService interface {
 	// ResearcherHints returns the rendered hint block for the researcher
 	// stage, or "" when no entities matched.
 	ResearcherHints(ctx context.Context, topic string) (hints string, entityIDs []string, err error)
+
+	// RecipeHints returns the rendered recipe-execution hint block for a
+	// recipe run, or "" when the recipe has no recorded history (issue #151).
+	// The block is advisory ranking, never a source blacklist.
+	RecipeHints(ctx context.Context, recipeID string) (string, error)
 
 	// Entities returns the full records (ID, name, attributes, background
 	// facts) for the given entity IDs, for the no-bypass check. Unknown IDs
@@ -113,6 +119,7 @@ func MemoryFromConfig(cfg *config.Config) MemoryConfig {
 type storeMemoryService struct {
 	store       *entitymemory.Store
 	corrections *correctionmemory.Service
+	recipes     *recipeexec.Service
 	maxEntities int
 	now         time.Time
 }
@@ -139,6 +146,7 @@ func NewMemoryService(ctx context.Context, cfg MemoryConfig) (MemoryService, err
 	svc := &storeMemoryService{
 		store:       store,
 		corrections: correctionmemory.NewService(store.Store(), nil),
+		recipes:     recipeexec.NewService(store.Store(), nil),
 		maxEntities: cfg.MaxEntities,
 		now:         time.Now().UTC(),
 	}
@@ -216,6 +224,20 @@ func (s *storeMemoryService) ResearcherHints(ctx context.Context, topic string) 
 // corrections (issue #150) matching the topic's mentions. A failing or
 // unavailable correction query degrades to no block: corrections are
 // advisory context, never a dependency of the research pipeline.
+// RecipeHints renders the advisory recipe-execution hint block for a recipe
+// run (issue #151). A failing history query degrades to no hints: recipe
+// history is optional context, never a dependency.
+func (s *storeMemoryService) RecipeHints(ctx context.Context, recipeID string) (string, error) {
+	if s.recipes == nil || recipeID == "" {
+		return "", nil
+	}
+	block, err := s.recipes.PlannerHints(ctx, recipeID)
+	if err != nil {
+		return "", fmt.Errorf("recipe execution hints: %w", err)
+	}
+	return block, nil
+}
+
 func (s *storeMemoryService) correctionBlock(ctx context.Context, mentions []entitymemory.Mention, researcher bool) string {
 	if s.corrections == nil {
 		return ""

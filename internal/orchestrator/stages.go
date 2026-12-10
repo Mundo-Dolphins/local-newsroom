@@ -236,6 +236,23 @@ func (o *Orchestrator) runDiscovery(ctx context.Context, in *runner.StageInput) 
 				idx.MemoryHints = hints
 				idx.MemoryEntityIDs = ids
 			}
+			// Recipe execution memory (issue #151): for recipe runs the
+			// advisory source-usefulness ranking is appended to the hint
+			// block. It never blocks a source (no hidden blacklist) and a
+			// failing query degrades to the previous hints.
+			if o.hasRecipe() && o.cfg.Recipe != nil && o.cfg.Recipe.Recipe != nil {
+				if rh, err := o.cfg.Memory.RecipeHints(ctx, o.cfg.Recipe.Recipe.ID); err != nil {
+					out.Warnings = append(out.Warnings, runner.Warning{
+						Code:    "memory.unavailable",
+						Message: "recipe execution hints unavailable; continuing without them: " + err.Error(),
+					})
+				} else if strings.TrimSpace(rh) != "" {
+					if strings.TrimSpace(idx.MemoryHints) != "" {
+						idx.MemoryHints += "\n\n"
+					}
+					idx.MemoryHints += rh
+				}
+			}
 		}
 		var res *discovery.DiscoveryResult
 		var err error

@@ -244,6 +244,50 @@ type RecipeExecutionRecord struct {
 	// Failures lists stage-level failures observed during the run, if the
 	// outcome is partial or failure.
 	Failures []RecipeFailure `json:"failures,omitempty"`
+
+	// Sources records the per-source outcomes of the run: which sources were
+	// consulted, whether they parsed, whether they yielded useful evidence,
+	// and which fields they resolved. It is the operational basis for source
+	// usefulness tracking (issue #151).
+	Sources []SourceOutcome `json:"sources,omitempty"`
+
+	// MissingFields lists the recipe fields that were still missing at the
+	// end of the run (empty means the run was complete).
+	MissingFields []string `json:"missing_fields,omitempty"`
+
+	// FollowUpRounds is how many follow-up research rounds the run needed
+	// (0 = none). Recurring high counts signal a recipe/source problem worth
+	// remembering.
+	FollowUpRounds int `json:"follow_up_rounds,omitempty"`
+}
+
+// SourceOutcome is one source's operational outcome within a recipe
+// execution: parse reliability, evidential usefulness, the fields it
+// resolved, and whether it produced recurring ambiguity.
+//
+// Source outcomes are historical observations, not verdicts: they inform
+// source ranking hints for future runs but never hard-block a source by
+// themselves.
+type SourceOutcome struct {
+	// SourceID is the source's stable identifier (URL, feed ID, document ID).
+	SourceID string `json:"source_id"`
+
+	// Domain is the source's domain, when known (aggregation key for
+	// domain-level usefulness).
+	Domain string `json:"domain,omitempty"`
+
+	// Useful is true when the source provided evidence the run actually used.
+	Useful bool `json:"useful,omitempty"`
+
+	// Parsed is true when parsing/extraction of the source succeeded.
+	Parsed bool `json:"parsed"`
+
+	// Fields lists the recipe fields the source resolved or provided.
+	Fields []string `json:"fields,omitempty"`
+
+	// Ambiguous is true when the source produced recurring ambiguity (e.g.
+	// conflicting entity references) that the run had to disambiguate.
+	Ambiguous bool `json:"ambiguous,omitempty"`
 }
 
 // RecipeOutcome enumerates recipe execution results.
@@ -304,6 +348,14 @@ func (v RecipeExecutionRecord) Validate() error {
 	for _, f := range v.Failures {
 		if f.Stage == "" {
 			return fmt.Errorf("recipe execution record: failure stage is required")
+		}
+	}
+	if v.FollowUpRounds < 0 {
+		return fmt.Errorf("recipe execution record: follow_up_rounds must not be negative")
+	}
+	for _, src := range v.Sources {
+		if src.SourceID == "" {
+			return fmt.Errorf("recipe execution record: source_id is required")
 		}
 	}
 	return nil

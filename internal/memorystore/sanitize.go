@@ -171,6 +171,16 @@ func (s *ProductionSanitizer) redactValue(rec *memory.MemoryRecord, sz *run.Sani
 		for i := range val.Failures {
 			val.Failures[i].Message, _ = sz.Sanitize(val.Failures[i].Message)
 		}
+		for i := range val.Sources {
+			val.Sources[i].SourceID, _ = sz.Sanitize(val.Sources[i].SourceID)
+			val.Sources[i].Domain, _ = sz.Sanitize(val.Sources[i].Domain)
+			for j := range val.Sources[i].Fields {
+				val.Sources[i].Fields[j], _ = sz.Sanitize(val.Sources[i].Fields[j])
+			}
+		}
+		for i := range val.MissingFields {
+			val.MissingFields[i], _ = sz.Sanitize(val.MissingFields[i])
+		}
 		return rec.EncodeValue(val, rec.UpdatedAt)
 	}
 	return fmt.Errorf("unhandled memory value type %T", v)
