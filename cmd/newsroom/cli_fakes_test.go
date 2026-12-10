@@ -135,7 +135,9 @@ func resetAllCLIFlags(t *testing.T) {
 	t.Helper()
 	resetFlags(t, rootCmd, researchCmd, verifyCmd, writeCmd, finalCheckCmd,
 		archiveCmd, addCmd, searchCmd, statsCmd, configCmd, configShowCmd, configValidateCmd, helpCmd,
-		runCmd, tuiCmd, reviewCmd, publishCmd, recipesCmd, recipesListCmd, recipesShowCmd, finalCmd)
+		runCmd, tuiCmd, reviewCmd, publishCmd, recipesCmd, recipesListCmd, recipesShowCmd, finalCmd,
+		memoryCmd, memoryStatsCmd, memoryEntityCmd, memorySearchCmd, memoryStaleCmd,
+		memoryFeedbackCmd, memorySuggestionsCmd, memoryReviewCmd, memoryInvalidateCmd, memoryForgetCmd)
 
 	// pflag slice flags (e.g. --url) accumulate values on repeated Set() calls
 	// once a flag has been changed, so DefValue resets do not clear them.
