@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -87,6 +87,21 @@ The shape of a completeness report: `stable_id`, `dataset_id`, `schema_id`, `val
 - **Recipe-configurable severity**: every rule code can be overridden to `error` or `warning`.
 - **PASS / WARN / FAIL**: `OutcomeOf` derives the verdict — FAIL on any error finding, WARN on warnings only, PASS otherwise. The contract result keeps pass/fail with the finding list as detail.
 - **Deterministic**: stable finding order and content-addressed finding/result IDs; `Persist` writes the validation artifact as deterministic JSON.
+
+## Gap-driven follow-up research (issue #159)
+
+[`internal/datasetfollowup`](../internal/datasetfollowup/) closes the loop between validation and research:
+
+```
+dataset -> validate -> derive actionable gaps -> targeted follow-up queries
+        -> new evidence -> dataset update -> revalidate
+```
+
+- **Bounded**: at most `DefaultMaxAttempts` rounds, each with at most `MaxQueriesPerAttempt` queries; the loop stops on PASS, on a WARN-only result (warnings never trigger research), on the attempt budget, or when every gap has already been pursued — never an endless retry.
+- **Only unresolved gaps**: gaps are derived from the current dataset + schema (unknown required fields, row-count shortfalls, declared group shortfalls) and query fingerprints are remembered across attempts, so the same question is never asked twice.
+- **Provenance preserved, nothing invented**: follow-up evidence joins the original evidence base and the dataset is re-extracted through the strict extraction engine (#157), so every value still cites real evidence.
+- **Graceful degradation**: a failed gathering or extraction round keeps the best dataset so far and records why the loop stopped (`StopGatherFailed` / `StopExtractFailed`).
+- **Audit**: `PersistDataset` writes the initial and final dataset artifacts as deterministic JSON; validation artifacts use `datasetvalidate.Persist`.
 
 ## What is deliberately NOT here
 
