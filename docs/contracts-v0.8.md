@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165) and their orchestration in `internal/workflowrun` (issue #166); provenance-aware dataset comparison in `internal/datasetdiff` (issue #167)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165) and their orchestration in `internal/workflowrun` (issue #166); provenance-aware dataset comparison in `internal/datasetdiff` (issue #167); local editorial analytics in `internal/analytics` (issue #168)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -262,6 +262,47 @@ schema ID** (anything else is an explicit refusal — no silent coercion):
 Supports current-vs-previous event, week-over-week, year-over-year,
 before/after and historical-trend comparisons — all strictly
 descriptive.
+
+## Editorial analytics (issue #168)
+
+`internal/analytics` derives **local** operational/editorial metrics from
+persisted data only. Hard rule: **no external telemetry** — analytics
+reads the local memory store and persisted evaluation reports and never
+uploads anything.
+
+### Metric definitions
+
+Derived from `recipe_execution` memory records (v0.7), filtered by the
+window on `ExecutedAt`:
+
+| Metric | Definition |
+| --- | --- |
+| `runs_total` / `runs_by_recipe` | execution records in the window, by recipe |
+| `success_rate` / `failure_rate` / `partial_rate` | outcome shares of runs |
+| `final_check_failure_rate` | share of runs with an **unrecovered** `final_check` stage failure |
+| `completeness_failure_rate` | share of runs that ended with missing recipe fields |
+| `avg_sources_per_run` | mean number of sources consulted per run |
+| `avg_followup_attempts` | mean follow-up rounds per run |
+| `source_usefulness` | share of consulted sources marked useful |
+| `source_parse_rate` | share of consulted sources that parsed |
+| `most_corrected` | top-5 recipes by `editorial_feedback` records targeting them (recipe kind, in-window `GivenAt`) |
+
+Derived from persisted evaluation reports (`recipe-eval-*.json`, issue
+#162), summed over the given directories:
+
+| Metric | Definition |
+| --- | --- |
+| `eval_reports_total` | report files found |
+| `eval_cases_total` / `eval_cases_passed` | summed case outcomes |
+| `eval_pass_rate` | passed / total cases |
+
+Rates are rounded to 6 decimal places, so the same persisted data always
+yields byte-identical JSON output (reproducible metrics).
+
+### CLI
+
+`newsroom analytics [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--eval-dir DIR]... [--format text|json] [--db-path PATH]`
+— the end date is inclusive. Output states the no-telemetry guarantee.
 
 ## What is deliberately NOT here
 

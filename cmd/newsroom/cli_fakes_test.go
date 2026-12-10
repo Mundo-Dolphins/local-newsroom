@@ -135,7 +135,7 @@ func resetAllCLIFlags(t *testing.T) {
 	t.Helper()
 	resetFlags(t, rootCmd, researchCmd, verifyCmd, writeCmd, finalCheckCmd,
 		archiveCmd, addCmd, searchCmd, statsCmd, configCmd, configShowCmd, configValidateCmd, helpCmd,
-		runCmd, tuiCmd, reviewCmd, publishCmd, recipesCmd, recipesListCmd, recipesShowCmd, recipesTestCmd, recipesRecCmd, finalCmd,
+		runCmd, tuiCmd, reviewCmd, publishCmd, recipesCmd, recipesListCmd, recipesShowCmd, recipesTestCmd, recipesRecCmd, finalCmd, analyticsCmd,
 		memoryCmd, memoryStatsCmd, memoryEntityCmd, memorySearchCmd, memoryStaleCmd,
 		memoryFeedbackCmd, memorySuggestionsCmd, memoryReviewCmd, memoryInvalidateCmd, memoryForgetCmd)
 
