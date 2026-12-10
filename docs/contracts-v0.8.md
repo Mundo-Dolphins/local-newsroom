@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); the validation engine is future work
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -78,10 +78,20 @@ The shape of a completeness report: `stable_id`, `dataset_id`, `schema_id`, `val
 - **provenance floor**: every populated value must cite evidence that exists in the input, and row-level source/claim IDs are the union of the field-level ones;
 - **audit**: the raw model response is preserved on success (`Result.RawResponse`) and on refusal (`ExtractError.Raw`).
 
+## Completeness and integrity validation (issue #158)
+
+[`internal/datasetvalidate`](../internal/datasetvalidate/) is a deterministic, LLM-free rule engine that validates a `Dataset` against its `DatasetSchema` and produces the contract's `DatasetValidationResult` with machine-readable findings (rule code + severity + row + field):
+
+- **Integrity rules** (error by default): required fields, row cardinality, unique keys, duplicate rows, missing citations, dangling citations (against a provided evidence allow-list), type/payload consistency, row-level evidence presence.
+- **Advisory rules** (warning by default): declared ordering, expected group membership, cross-field dependency (dependent field unknown while its prerequisite is populated).
+- **Recipe-configurable severity**: every rule code can be overridden to `error` or `warning`.
+- **PASS / WARN / FAIL**: `OutcomeOf` derives the verdict — FAIL on any error finding, WARN on warnings only, PASS otherwise. The contract result keeps pass/fail with the finding list as detail.
+- **Deterministic**: stable finding order and content-addressed finding/result IDs; `Persist` writes the validation artifact as deterministic JSON.
+
 ## What is deliberately NOT here
 
 - **No domain concepts.** No league, position, roster or sport vocabulary; fields are named keys, entities are kind/name pairs.
-- **No validation engine.** The result shape is fixed; computing findings is future work (the v0.8 recipe dataset declarations in issue #156 build on this contract).
+- **No expressions or executable logic in configuration.** Rules are declared as plain data (fields, keys, counts, order, groups, dependencies) and interpreted by the generic engine.
 
 Related documents:
 
