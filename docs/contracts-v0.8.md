@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) and its CLI in `newsroom recipes test` (issue #163)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -142,6 +142,28 @@ dataset -> validate -> derive actionable gaps -> targeted follow-up queries
   1. structural consistency of every case against the resolved recipe (unknown inputs, missing required inputs, unknown datasets/fields, unknown blueprint roles) — always runs;
   2. behavior assertions against recorded results (`--replay <dir>`, one JSON per case id) using the framework's `CheckResult` — a case without a recording fails.
 - **Output**: text summary (per-case outcome, failure categories — completeness / provenance / output units / recipe constraints — durations, totals) or `--format json` (the machine-readable report). Both modes exit non-zero when any case fails; `--output-dir` persists the report artifact; `--baseline <report.json>` reports regressions (pass→fail) and newly passing cases vs a previous run.
+
+## Recipe recommendation (issue #164)
+
+`internal/reciperec` ranks the recipes available to a run against:
+
+- **topic text** (token overlap with the recipe's id/title/description/research text),
+- **source URLs** (suffix match against the recipe's preferred/required source-policy domains; a required-domain miss is penalized),
+- **detected entity patterns** (entity names appearing in the recipe text),
+- **input shape** (coverage of declared inputs; missing required inputs penalized), and
+- **prior execution memory** (v0.7 `recipe_execution` records nudge confidence: successes up, failures/partial down, bounded).
+
+The service exposes `Recommend(ctx, Input) ([]Candidate, error)`; each
+`Candidate` carries a `RecipeID`, `Title`, `Confidence` clamped to [0,1]
+and the weighted `Signals` that produced it (`Reasons()` renders them).
+Ordering is deterministic (confidence desc, then recipe id).
+
+**Recommendation is advisory**: the service never selects or runs a
+recipe. The CLI (`newsroom recipes recommend --topic ... [--url ...]
+[--input name=value] [--format text|json]`) prints the ranked candidates
+and reminds the operator to accept one explicitly. If the memory store is
+unavailable, the execution-memory signal is skipped — the ranking
+degrades gracefully and never fails.
 
 ## What is deliberately NOT here
 
