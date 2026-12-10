@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165) and their orchestration in `internal/workflowrun` (issue #166)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -202,6 +202,39 @@ excluding the derived field itself).
 
 **Child recipes keep their own completeness/factual rules** — a step can
 neither relax nor strengthen what its pinned recipe enforces.
+
+## Workflow orchestration (issue #166)
+
+`internal/workflowrun` executes validated workflow contracts
+(issue #165):
+
+- **DAG execution**: steps run in deterministic topological order; a step
+  runs only when every dependency passed, otherwise it is `skipped` with
+  the blocking dependency recorded.
+- **Runner interface**: the engine owns control flow only — `Runner.Run`
+  executes one child recipe invocation (the real engine wires it to the
+  recipe pipeline; offline tests wire a fake).
+- **Shared research shares raw sources only**: with
+  `shared_research.mode: shared`, dependent steps receive the raw source
+  documents their dependencies fetched (deduplicated by URL, dependency
+  order). Extracted facts are NEVER shared — every child still extracts,
+  validates and verifies on its own, so recipe-specific facts cannot
+  contaminate each other.
+- **Isolation**: each step's child result (datasets, verification,
+  outputs) is persisted to its own artifact directory
+  (`<dir>/steps/<step-id>/result.json`).
+- **Failure policy**: required-step failure halts the workflow
+  (`failed`) unless `on_required_failure: continue`; optional-step
+  failures record and continue (`partial`). Overall states:
+  `completed` / `partial` / `failed`.
+- **Retry + resume**: bounded per-step retries within a pass
+  (default 1 retry); state is persisted after every transition
+  (`workflow-state-<workflow-id>.json`), and re-running the same workflow
+  in the same directory resumes — passed steps are kept, only the rest
+  run again. Resuming a different workflow in the same directory is
+  rejected (content-addressed StableID mismatch).
+- **Input mapping**: `from` passes workflow input values; `from_step`
+  passes the referenced step's declared output.
 
 ## What is deliberately NOT here
 
