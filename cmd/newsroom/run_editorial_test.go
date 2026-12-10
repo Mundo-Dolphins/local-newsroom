@@ -10,20 +10,14 @@ package main
 // hash) may land in run artifacts, but no private content may.
 
 import (
-	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/orchestrator"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
-	"github.com/Mundo-Dolphins/local-newsroom/internal/runner"
-	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
 // privateStyleText is the recognizable private content of the test bundle.
@@ -399,106 +393,4 @@ func TestRunResumeWithPublication(t *testing.T) {
 	if !fileExistsPath(filepath.Join(runDir, "output", "thread.txt")) {
 		t.Error("resumed run must render the recorded thread output")
 	}
-}
-
-// TestPlanRunNewPresetLanguageInWriterPrompt is the plan-level twin of the
-// preset tests: it drives planRun directly and inspects the writer prompt
-// the plan builds, asserting the preset's language reaches the LLM prompt.
-func TestPlanRunNewPresetLanguageInWriterPrompt(t *testing.T) {
-	setHermeticEnv(t)
-	oldAppConfig := appConfig
-	appConfig = config.New(nil, "")
-	t.Cleanup(func() { appConfig = oldAppConfig })
-
-	srv, prompts := newPlanUnitLLMServer(t)
-	bundle := fullEditorialBundle(t)
-
-	root := t.TempDir()
-	store, err := workspace.NewStore(root)
-	if err != nil {
-		t.Fatalf("creating workspace store: %v", err)
-	}
-
-	// The zero-value resolution inside planRun starts from the hermetic
-	// environment: language and format fall to the built-in defaults, so
-	// the preset's values are free to apply; the bundle and publication
-	// arrive through the override map.
-	plan, err := planRun(context.Background(), runIntent{
-		Topic: "plan publication unit test",
-		URLs:  []string{"https://example.com/a"},
-		Workspace: run.Workspace{
-			Name: "default",
-			Path: root,
-		},
-	}, map[string]config.Override{
-		config.SettingLLMBaseURL:           config.Override{Value: srv.URL, Changed: true},
-		config.SettingLLMModel:             config.Override{Value: "unit-model", Changed: true},
-		config.SettingLLMAPIKey:            config.Override{Value: "unit-key", Changed: true},
-		config.SettingEditorialBundle:      config.Override{Value: bundle, Changed: true},
-		config.SettingEditorialPublication: config.Override{Value: "mundodolphins", Changed: true},
-	})
-	if err != nil {
-		t.Fatalf("planRun: %v", err)
-	}
-
-	// The preset must have produced its identity on the manifest.
-	if plan.Manifest.Publication == nil || plan.Manifest.Publication.ID != "mundodolphins" {
-		t.Fatalf("manifest publication = %+v, want mundodolphins", plan.Manifest.Publication)
-	}
-	if v, _ := plan.Manifest.Config.Get(orchestrator.SettingRunLanguage); v != "es" {
-		t.Errorf("run.language = %q, want es (preset)", v)
-	}
-	if v, _ := plan.Manifest.Config.Get(orchestrator.SettingRunFormat); v != "thread" {
-		t.Errorf("run.format = %q, want thread (preset)", v)
-	}
-	if plan.Manifest.Profile == nil || plan.Manifest.Profile.ID != "javi" {
-		t.Errorf("profile = %+v, want javi (preset profile reference)", plan.Manifest.Profile)
-	}
-
-	// Create the plan's run in the store (planRun does not persist the
-	// manifest itself — the command layer does), then persist the
-	// verification input where the write stage reads it.
-	if _, err := store.CreateRun(plan.Manifest); err != nil {
-		t.Fatalf("creating run: %v", err)
-	}
-	data, err := json.Marshal(planUnitVerification())
-	if err != nil {
-		t.Fatalf("marshaling verification fixture: %v", err)
-	}
-	ref := run.ArtifactRef{
-		Kind:       run.ArtifactKindVerification,
-		ID:         "unit-verification",
-		Stage:      run.StageVerify,
-		Path:       run.ArtifactPathVerification,
-		ProducedAt: run.NewTimestamp(time.Now().UTC()),
-	}
-	if _, err := store.SaveArtifact(plan.Manifest.ID, ref, data); err != nil {
-		t.Fatalf("saving verification artifact: %v", err)
-	}
-
-	var writeFn runner.StageFunc
-	for _, s := range plan.Orch.BuildStages(plan.Manifest) {
-		if s.Name == run.StageWrite {
-			writeFn = s.Fn
-		}
-	}
-	if writeFn == nil {
-		t.Fatal("no write stage in the plan")
-	}
-	if _, err := writeFn(context.Background(), &runner.StageInput{
-		RunID:    plan.Manifest.ID,
-		Stage:    run.StageWrite,
-		Manifest: plan.Manifest,
-		Store:    store,
-	}); err != nil {
-		t.Fatalf("executing write stage: %v", err)
-	}
-
-	got := prompts()
-	for _, p := range got {
-		if strings.Contains(p, "language: es") {
-			return
-		}
-	}
-	t.Errorf("writer prompt must request the preset language es; got %d prompt(s), none matching", len(got))
 }

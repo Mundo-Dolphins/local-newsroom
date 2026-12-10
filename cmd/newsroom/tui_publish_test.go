@@ -295,7 +295,7 @@ func TestTuiApprovePublishesAndIsIdempotent(t *testing.T) {
 	// The approval record itself: bound to the exact artifact digest,
 	// method tui.
 	id := run.RunID(env.runID)
-	eng := publish.New(app.store)
+	eng := publish.New(app.Store())
 	for _, pid := range mustListPlanIDs(t, eng, id) {
 		plan, err := eng.Plan(id, pid)
 		if err != nil {
@@ -351,7 +351,7 @@ func TestTuiApproveRefusedWhenContentStale(t *testing.T) {
 	if name == victim.ArtifactPath {
 		t.Fatalf("artifact path %q is not under %s", victim.ArtifactPath, run.PublicationContentDir)
 	}
-	eng := publish.New(app.store)
+	eng := publish.New(app.Store())
 	if _, err := eng.SaveContent(run.RunID(env.runID), name, []byte("tampered content\n")); err != nil {
 		t.Fatalf("SaveContent: %v", err)
 	}
@@ -383,13 +383,19 @@ func TestTuiApproveRefusedWhenContentStale(t *testing.T) {
 
 func TestTuiApproveRefusedWhileRunInFlight(t *testing.T) {
 	app, env := newTuiPublishEnv(t, "article", false)
-	app.mu.Lock()
-	app.runningID = "run-other"
-	app.mu.Unlock()
+	// Drive the single in-flight cycle with a stub that blocks until the
+	// cleanup cancels it.
+	block := make(chan struct{})
+	if err := app.StartCycle(context.Background(), "run-other", func() (string, bool, error) {
+		<-block
+		return "", false, nil
+	}); err != nil {
+		t.Fatalf("StartCycle: %v", err)
+	}
 	t.Cleanup(func() {
-		app.mu.Lock()
-		app.runningID = ""
-		app.mu.Unlock()
+		close(block)
+		app.Cancel()
+		<-app.Done()
 	})
 	if err := app.ApprovePublication(context.Background(), env.runID); err == nil {
 		t.Error("approval must be refused while a run cycle is in flight")

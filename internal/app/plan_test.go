@@ -1,4 +1,4 @@
-package main
+package app
 
 // Unit tests for the run planning layer (run_plan.go), focused on the
 // resume semantics: a resumed run is pinned to the run's recorded config
@@ -11,11 +11,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/orchestrator"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
@@ -194,7 +197,7 @@ func newPlanUnitLLMServer(t *testing.T) (*httptest.Server, func() []string) {
 			return
 		}
 		var req struct {
-			Messages []v05ChatMessage `json:"messages"`
+			Messages []planUnitChatMessage `json:"messages"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, `{"error":{"message":"invalid request body","type":"fake"}}`, http.StatusBadRequest)
@@ -209,7 +212,7 @@ func newPlanUnitLLMServer(t *testing.T) (*httptest.Server, func() []string) {
 		mu.Unlock()
 
 		content := planUnitThreadArtifactJSON()
-		if writerRequestedType(req.Messages) == orchestrator.FormatArticle {
+		if planUnitWriterRequestedType(req.Messages) == orchestrator.FormatArticle {
 			content = planUnitArticleArtifactJSON()
 		}
 		out, _ := json.Marshal(map[string]interface{}{
@@ -303,12 +306,12 @@ func TestPlanRunResumeWriterUsesRecordedFormat(t *testing.T) {
 				temperature: 0.2,
 				maxTokens:   1000,
 			}
-			plan, err := planRunResume(context.Background(), r, runIntent{
+			plan, err := planResume(context.Background(), r, Intent{
 				ResumeID:  m.ID,
 				Workspace: run.Workspace{Path: root},
 			}, store)
 			if err != nil {
-				t.Fatalf("planRunResume: %v", err)
+				t.Fatalf("planResume: %v", err)
 			}
 
 			// Drive the write stage the plan built (via the public stage
@@ -355,5 +358,205 @@ func TestPlanRunResumeWriterUsesRecordedFormat(t *testing.T) {
 				t.Errorf("artifact type = %q, want %q", artifact.ArtifactType, wantFormat)
 			}
 		})
+	}
+}
+
+// planUnitChatMessage is one message of a chat completions request (the
+// unit fixture's local copy of the wire message shape).
+type planUnitChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// planUnitWriterRequestedType extracts the artifact type the writer asked
+// the model for from its user prompt (the "artifact_type: <type>" line).
+func planUnitWriterRequestedType(messages []planUnitChatMessage) string {
+	for _, m := range messages {
+		if m.Role != "user" {
+			continue
+		}
+		for _, line := range strings.Split(m.Content, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "artifact_type:") {
+				return strings.TrimSpace(strings.TrimPrefix(line, "artifact_type:"))
+			}
+		}
+	}
+	return ""
+}
+
+// TestPlanRunPresetLanguageInWriterPrompt is the plan-level twin of the
+// preset tests: it drives planRun directly and inspects the writer prompt
+// the plan builds, asserting the preset's language reaches the LLM prompt.
+func TestPlanRunPresetLanguageInWriterPrompt(t *testing.T) {
+	cfg := config.New(nil, "")
+
+	srv, prompts := newPlanUnitLLMServer(t)
+	bundle := planUnitBundle(t)
+
+	root := t.TempDir()
+	store, err := workspace.NewStore(root)
+	if err != nil {
+		t.Fatalf("creating workspace store: %v", err)
+	}
+
+	// The empty configuration chain falls to the built-in defaults:
+	// language and format are free for the preset to apply; the bundle and
+	// publication arrive through the override map.
+	plan, err := PlanRun(context.Background(), cfg, Intent{
+		Topic: "plan publication unit test",
+		URLs:  []string{"https://example.com/a"},
+		Workspace: run.Workspace{
+			Name: "default",
+			Path: root,
+		},
+	}, map[string]config.Override{
+		config.SettingLLMBaseURL:           config.Override{Value: srv.URL, Changed: true},
+		config.SettingLLMModel:             config.Override{Value: "unit-model", Changed: true},
+		config.SettingLLMAPIKey:            config.Override{Value: "unit-key", Changed: true},
+		config.SettingEditorialBundle:      config.Override{Value: bundle, Changed: true},
+		config.SettingEditorialPublication: config.Override{Value: "mundodolphins", Changed: true},
+	})
+	if err != nil {
+		t.Fatalf("planRun: %v", err)
+	}
+
+	// The preset must have produced its identity on the manifest.
+	if plan.Manifest.Publication == nil || plan.Manifest.Publication.ID != "mundodolphins" {
+		t.Fatalf("manifest publication = %+v, want mundodolphins", plan.Manifest.Publication)
+	}
+	if v, _ := plan.Manifest.Config.Get(orchestrator.SettingRunLanguage); v != "es" {
+		t.Errorf("run.language = %q, want es (preset)", v)
+	}
+	if v, _ := plan.Manifest.Config.Get(orchestrator.SettingRunFormat); v != "thread" {
+		t.Errorf("run.format = %q, want thread (preset)", v)
+	}
+	if plan.Manifest.Profile == nil || plan.Manifest.Profile.ID != "javi" {
+		t.Errorf("profile = %+v, want javi (preset profile reference)", plan.Manifest.Profile)
+	}
+
+	// Create the plan's run in the store (planRun does not persist the
+	// manifest itself — the command layer does), then persist the
+	// verification input where the write stage reads it.
+	if _, err := store.CreateRun(plan.Manifest); err != nil {
+		t.Fatalf("creating run: %v", err)
+	}
+	data, err := json.Marshal(planUnitVerification())
+	if err != nil {
+		t.Fatalf("marshaling verification fixture: %v", err)
+	}
+	ref := run.ArtifactRef{
+		Kind:       run.ArtifactKindVerification,
+		ID:         "unit-verification",
+		Stage:      run.StageVerify,
+		Path:       run.ArtifactPathVerification,
+		ProducedAt: run.NewTimestamp(time.Now().UTC()),
+	}
+	if _, err := store.SaveArtifact(plan.Manifest.ID, ref, data); err != nil {
+		t.Fatalf("saving verification artifact: %v", err)
+	}
+
+	var writeFn runner.StageFunc
+	for _, s := range plan.Orch.BuildStages(plan.Manifest) {
+		if s.Name == run.StageWrite {
+			writeFn = s.Fn
+		}
+	}
+	if writeFn == nil {
+		t.Fatal("no write stage in the plan")
+	}
+	if _, err := writeFn(context.Background(), &runner.StageInput{
+		RunID:    plan.Manifest.ID,
+		Stage:    run.StageWrite,
+		Manifest: plan.Manifest,
+		Store:    store,
+	}); err != nil {
+		t.Fatalf("executing write stage: %v", err)
+	}
+
+	got := prompts()
+	for _, p := range got {
+		if strings.Contains(p, "language: es") {
+			return
+		}
+	}
+	t.Errorf("writer prompt must request the preset language es; got %d prompt(s), none matching", len(got))
+}
+
+// planUnit fixture: a minimal editorial bundle for the plan-level preset
+// test (mirrors the cmd-level fullEditorialBundle layout).
+const (
+	planUnitPrivateHandle = "@planunit"
+	planUnitPrivateURL    = "https://www.planunit-bundle.example"
+)
+
+// planUnitWriteBundleFile writes one file inside a fixture bundle.
+func planUnitWriteBundleFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("creating %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+}
+
+// planUnitBundle builds a full editorial bundle (common/, authors/,
+// publications/mundodolphins with a preset that fixes language es and
+// renderer thread, profile javi) and returns its root.
+func planUnitBundle(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	planUnitWriteBundleFile(t, filepath.Join(root, "common", "style.md"), "## Style\nFixture bundle style.\n")
+	planUnitWriteBundleFile(t, filepath.Join(root, "common", "facts-policy.md"), "Verify all claims against sources.\n")
+	planUnitWriteBundleFile(t, filepath.Join(root, "authors", "javi", "style.md"), "## Voice\nFixture author voice.\n")
+	planUnitWriteBundleFile(t, filepath.Join(root, "publications", "mundodolphins", "publication.yaml"),
+		"profile: javi\nlanguage: es\nrenderer: thread\nhugo: hugo.yaml\nbluesky: bluesky.yaml\n")
+	planUnitWriteBundleFile(t, filepath.Join(root, "publications", "mundodolphins", "hugo.yaml"),
+		"destination: sites/mundodolphins\nbase_url: "+planUnitPrivateURL+"\n")
+	planUnitWriteBundleFile(t, filepath.Join(root, "publications", "mundodolphins", "bluesky.yaml"),
+		"handle: \""+planUnitPrivateHandle+"\"\napi_key:\n  env: BLUESKY_API_KEY\n")
+	return root
+}
+
+// planUnitProfileTree creates a minimal publication profile tree:
+//
+//	root/<publication>/common/style.md
+//	root/<publication>/authors/<author>/style.md
+func planUnitProfileTree(t *testing.T, root, publication, author string) {
+	t.Helper()
+	commonDir := filepath.Join(root, publication, "common")
+	authorDir := filepath.Join(root, publication, "authors", author)
+	for _, dir := range []string{commonDir, authorDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(commonDir, "style.md"), []byte("Calm, factual register. Short sentences."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(authorDir, "style.md"), []byte("Prefers plain vocabulary. No jargon."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLoadRunProfileAuthorOnly maps a bare author name onto the root.
+func TestLoadRunProfileAuthorOnly(t *testing.T) {
+	root := t.TempDir()
+	planUnitProfileTree(t, root, ".", "javi") // publication "." == root itself
+
+	// No profile configured at all: nothing is loaded.
+	ref, inst, err := loadRunProfile(context.Background(), root, "", false)
+	if err != nil || ref != nil || inst != nil {
+		t.Fatalf("no spec should produce no profile: ref=%+v inst=%v err=%v", ref, inst, err)
+	}
+
+	// A bare author name maps onto the root itself.
+	ref, inst, err = loadRunProfile(context.Background(), root, "javi", false)
+	if err != nil {
+		t.Fatalf("author-only profile: %v", err)
+	}
+	if ref == nil || ref.ID != "javi" || inst == nil {
+		t.Errorf("author-only profile: ref=%+v inst=%v", ref, inst)
 	}
 }

@@ -159,27 +159,6 @@ func TestUserFacingRunError(t *testing.T) {
 	}
 }
 
-// TestMaxSourcesOrDefault checks the default-bound logic.
-func TestMaxSourcesOrDefault(t *testing.T) {
-	if got := maxSourcesOrDefault(0); got != orchestrator.DefaultMaxSources {
-		t.Errorf("zero = %d, want the default %d", got, orchestrator.DefaultMaxSources)
-	}
-	if got := maxSourcesOrDefault(-4); got != orchestrator.DefaultMaxSources {
-		t.Errorf("negative = %d, want the default", got)
-	}
-	if got := maxSourcesOrDefault(3); got != 3 {
-		t.Errorf("positive = %d, want 3", got)
-	}
-}
-
-// TestDedupeURLs checks trimming, dedup, and empty filtering.
-func TestDedupeURLs(t *testing.T) {
-	got := dedupeURLs([]string{" http://a ", "http://a", "http://b", "", "   "})
-	if len(got) != 2 || got[0] != "http://a" || got[1] != "http://b" {
-		t.Errorf("dedupe = %v", got)
-	}
-}
-
 // TestProfileHash is deterministic and content-sensitive.
 func TestProfileHash(t *testing.T) {
 	p := profiles.Profile{
@@ -196,27 +175,5 @@ func TestProfileHash(t *testing.T) {
 	p2.Style = "different"
 	if p2.ContentHash() == h1 {
 		t.Error("hash must change with the content")
-	}
-}
-
-// TestLoadRunProfileAuthorOnly maps a bare author name onto the root.
-func TestLoadRunProfileAuthorOnly(t *testing.T) {
-	setHermeticEnv(t)
-	root := t.TempDir()
-	writeProfileTree(t, root, ".", "javi") // publication "." == root itself
-
-	// No profile configured at all: nothing is loaded.
-	ref, inst, err := loadRunProfile(context.Background(), root, "", false)
-	if err != nil || ref != nil || inst != nil {
-		t.Fatalf("no spec should produce no profile: ref=%+v inst=%v err=%v", ref, inst, err)
-	}
-
-	// A bare author name maps onto the root itself.
-	ref, inst, err = loadRunProfile(context.Background(), root, "javi", false)
-	if err != nil {
-		t.Fatalf("author-only profile: %v", err)
-	}
-	if ref == nil || ref.ID != "javi" || inst == nil {
-		t.Errorf("author-only profile: ref=%+v inst=%v", ref, inst)
 	}
 }

@@ -30,6 +30,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/editorial"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/publication"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/publish"
@@ -71,15 +72,15 @@ type publicationServices struct {
 // rehearsal runs. Otherwise the views are read from the run's persisted
 // plans (their rehearsals, receipts, and errors as recorded on the plan).
 func (a *tuiApp) newPublicationServices(ctx context.Context, id run.RunID, opts tui.PublicationOptions) (*publicationServices, error) {
-	m, _, err := a.store.LoadManifest(id)
+	m, _, err := a.Store().LoadManifest(id)
 	if err != nil {
 		return nil, fmt.Errorf("loading run %s: %w", id, err)
 	}
-	bundle, err := review.Build(a.store, m)
+	bundle, err := review.Build(a.Store(), m)
 	if err != nil {
 		return nil, fmt.Errorf("building the review bundle for run %s: %w", id, err)
 	}
-	eng := publish.New(a.store)
+	eng := publish.New(a.Store())
 	orch := publish.NewOrchestrator(eng, id, bundle)
 
 	svcs := &publicationServices{id: id, eng: eng, orch: orch, m: m, bundle: bundle}
@@ -94,7 +95,7 @@ func (a *tuiApp) newPublicationServices(ctx context.Context, id run.RunID, opts 
 		svcs.noPresetReason = "no publication preset is selected for this run (editorial.publication is unset and the run recorded none)"
 	} else {
 		svcs.preset, svcs.bundleRoot = preset, root
-		pub, perr := presets.New(preset, root, id, a.store, presets.WithFactory(publisherFactory))
+		pub, perr := presets.New(preset, root, id, a.Store(), presets.WithFactory(publisherFactory))
 		if perr != nil {
 			svcs.noPresetReason = fmt.Sprintf("publication preset %q: %v", preset.Name, perr)
 		} else {
@@ -370,7 +371,7 @@ func (a *tuiApp) planViewToDTO(v *planView) tui.PublicationPlan {
 // disk right now (a plain read, no rehearsal, no state change) and reports
 // (stale, unavailable).
 func (a *tuiApp) contentFreshness(p *publication.Plan) (bool, bool) {
-	data, err := a.store.LoadArtifact(p.RunID, p.Artifact.Path)
+	data, err := a.Store().LoadArtifact(p.RunID, p.Artifact.Path)
 	if err != nil {
 		return false, true
 	}
@@ -475,9 +476,9 @@ func (a *tuiApp) PublicationState(ctx context.Context, runID string, opts tui.Pu
 // the publication cycle asynchronously.
 func (a *tuiApp) ApprovePublication(ctx context.Context, runID string) error {
 	a.mu.Lock()
-	if a.runningID != "" {
+	if inFlight := a.InFlight(); inFlight != "" {
 		a.mu.Unlock()
-		return fmt.Errorf("a run is already in progress (%s): wait for it to finish first", a.runningID)
+		return fmt.Errorf("a run is already in progress (%s): wait for it to finish first", inFlight)
 	}
 	if a.pubRunningID != "" {
 		a.mu.Unlock()
@@ -561,9 +562,9 @@ func (a *tuiApp) ApprovePublication(ctx context.Context, runID string) error {
 // a plan without an effective approval is reported as a blocker).
 func (a *tuiApp) ResumePublication(ctx context.Context, runID string) error {
 	a.mu.Lock()
-	if a.runningID != "" {
+	if inFlight := a.InFlight(); inFlight != "" {
 		a.mu.Unlock()
-		return fmt.Errorf("a run is already in progress (%s): wait for it to finish first", a.runningID)
+		return fmt.Errorf("a run is already in progress (%s): wait for it to finish first", inFlight)
 	}
 	if a.pubRunningID != "" {
 		a.mu.Unlock()
@@ -632,8 +633,8 @@ func (a *tuiApp) beginPubCycle(ctx context.Context, id run.RunID, svcs *publicat
 	if a.pubRunningID != "" {
 		return fmt.Errorf("a publication is already in progress for run %s: wait for it to finish or cancel it first", a.pubRunningID)
 	}
-	if a.runningID != "" {
-		return fmt.Errorf("a run is already in progress (%s): wait for it to finish first", a.runningID)
+	if inFlight := a.InFlight(); inFlight != "" {
+		return fmt.Errorf("a run is already in progress (%s): wait for it to finish first", inFlight)
 	}
 	pubCtx, cancel := context.WithCancel(ctx)
 	a.pubCtx = pubCtx
@@ -669,7 +670,7 @@ func (a *tuiApp) PublicationCycleError() string {
 }
 
 // waitInFlightPublication cancels an in-flight publication (if any) and
-// waits for it to persist its terminal state, bounded by runCycleGrace.
+// waits for it to persist its terminal state, bounded by app.RunCycleGrace.
 func (a *tuiApp) waitInFlightPublication() {
 	a.mu.Lock()
 	cancel, done, id := a.cancelPub, a.pubDone, a.pubRunningID
@@ -685,7 +686,7 @@ func (a *tuiApp) waitInFlightPublication() {
 	}
 	select {
 	case <-done:
-	case <-time.After(runCycleGrace):
-		fmt.Fprintf(os.Stderr, "warning: publication for run %s was cancelled but did not finish within %s; its state is persisted in the workspace and can be resumed\n", id, runCycleGrace)
+	case <-time.After(app.RunCycleGrace):
+		fmt.Fprintf(os.Stderr, "warning: publication for run %s was cancelled but did not finish within %s; its state is persisted in the workspace and can be resumed\n", id, app.RunCycleGrace)
 	}
 }

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -20,14 +20,14 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
-// runIntent fully specifies one end-to-end run: either a new run (topic and
+// Intent fully specifies one end-to-end run: either a new run (topic and
 // source inputs) or a resume of an existing one (ResumeID).
 //
-// It is the shared input of planRun: the `newsroom run` command builds it
+// It is the shared input of PlanRun: the `newsroom run` command builds it
 // from its flags, and the TUI builds it from its form. Everything downstream
-// of planRun (service construction, manifest creation, execution) is
+// of PlanRun (service construction, manifest creation, execution) is
 // identical for both, so no pipeline logic is duplicated between CLI and TUI.
-type runIntent struct {
+type Intent struct {
 	// Topic is the editorial topic (required for a new run; ignored for a
 	// resume).
 	Topic string
@@ -42,7 +42,7 @@ type runIntent struct {
 	Format string
 
 	// SourceMode is how sources are obtained. It may be left empty for a
-	// new run to let planRun derive it from the URLs and the search
+	// new run to let PlanRun derive it from the URLs and the search
 	// configuration (the historical CLI behavior).
 	SourceMode run.SourceMode
 
@@ -80,8 +80,8 @@ type runIntent struct {
 	RecipeInputs map[string]string
 }
 
-// runPlan is the fully wired execution stack for one run.
-type runPlan struct {
+// Plan is the fully wired execution stack for one run.
+type Plan struct {
 	// Manifest is the run manifest: freshly created for a new run, or the
 	// loaded (and validated) manifest for a resume.
 	Manifest *run.Manifest
@@ -93,15 +93,15 @@ type runPlan struct {
 	Store *workspace.Store
 }
 
-// planRun wires the production pipeline for an intent.
+// PlanRun wires the production pipeline for an intent.
 //
 // This is the single place where a run is assembled: configuration
 // resolution, source-mode validation, editorial profile loading, workspace
 // and manifest creation, stage service construction, and the orchestrator
 // itself. Neither the `run` command nor the TUI owns any of that logic
 // separately.
-func planRun(ctx context.Context, intent runIntent, ovs map[string]config.Override) (*runPlan, error) {
-	resolved, err := resolveRunConfigOverrides(ovs)
+func PlanRun(ctx context.Context, cfg *config.Config, intent Intent, ovs map[string]config.Override) (*Plan, error) {
+	resolved, err := resolveRunConfigOverrides(cfg, ovs)
 	if err != nil {
 		return nil, err
 	}
@@ -109,23 +109,23 @@ func planRun(ctx context.Context, intent runIntent, ovs map[string]config.Overri
 	if err != nil {
 		return nil, fmt.Errorf("resolving workspace root: %w", err)
 	}
-	store, err := workspace.NewStoreWithSanitizer(root, run.NewSanitizer(appConfig.SecretValues(ovs)...))
+	store, err := workspace.NewStoreWithSanitizer(root, run.NewSanitizer(cfg.SecretValues(ovs)...))
 	if err != nil {
 		return nil, fmt.Errorf("creating workspace store: %w", err)
 	}
 	intent.Workspace.Path = root
 
 	if intent.ResumeID != "" {
-		return planRunResume(ctx, resolved, intent, store)
+		return planResume(ctx, resolved, intent, store)
 	}
-	return planRunNew(ctx, resolved, intent, ovs, store)
+	return planNew(ctx, resolved, intent, cfg, ovs, store)
 }
 
-// planRunResume loads an existing run and wires the services a resumed run
+// planResume loads an existing run and wires the services a resumed run
 // needs, faithfully reusing the run's own configuration snapshot (follow-up,
 // archive, and output-format gates come from the manifest, so a resume
 // behaves like the original run).
-func planRunResume(ctx context.Context, r *runResolved, intent runIntent, store *workspace.Store) (*runPlan, error) {
+func planResume(ctx context.Context, r *runResolved, intent Intent, store *workspace.Store) (*Plan, error) {
 	// The manifest snapshot is the source of truth for what the run did:
 	// follow-up and archive services are (re)constructed only when the run
 	// originally used them, so a resume behaves like the original.
@@ -207,7 +207,7 @@ func planRunResume(ctx context.Context, r *runResolved, intent runIntent, store 
 	if err != nil {
 		return nil, err
 	}
-	return &runPlan{Manifest: m, Orch: orch, Store: store}, nil
+	return &Plan{Manifest: m, Orch: orch, Store: store}, nil
 }
 
 // formatForResume returns the output format a resumed run uses: the value
@@ -228,12 +228,12 @@ func formatForResume(m *run.Manifest, current string) string {
 	return current
 }
 
-// planRunNew creates the manifest and wires the services for a new run.
+// planNew creates the manifest and wires the services for a new run.
 //
 // The validation order is deliberate and historical: sources, then profile,
 // then workspace, then manifest, then services — configuration problems
 // fail before anything is created.
-func planRunNew(ctx context.Context, r *runResolved, intent runIntent, ovs map[string]config.Override, store *workspace.Store) (*runPlan, error) {
+func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Config, ovs map[string]config.Override, store *workspace.Store) (*Plan, error) {
 	urls := dedupeURLs(intent.URLs)
 	searchConfigured := r.searchBaseURL != ""
 
@@ -322,7 +322,7 @@ func planRunNew(ctx context.Context, r *runResolved, intent runIntent, ovs map[s
 	// parameter the stages resolve (format, follow-up, language, thresholds,
 	// explicit URLs, archive, source bound) is recorded so a resumed run
 	// behaves exactly like the original one.
-	snap, err := appConfig.Snapshot(ovs)
+	snap, err := cfg.Snapshot(ovs)
 	if err != nil {
 		return nil, fmt.Errorf("building config snapshot: %w", err)
 	}
@@ -368,7 +368,7 @@ func planRunNew(ctx context.Context, r *runResolved, intent runIntent, ovs map[s
 	}
 
 	now := time.Now().UTC()
-	cfg := &run.NewManifestParams{
+	mp := &run.NewManifestParams{
 		Workspace:   ws,
 		Topic:       strings.TrimSpace(intent.Topic),
 		SourceMode:  mode,
@@ -380,7 +380,7 @@ func planRunNew(ctx context.Context, r *runResolved, intent runIntent, ovs map[s
 		StartedAt:   now,
 		Recipe:      recipeRef,
 	}
-	m, err := run.NewManifest(*cfg)
+	m, err := run.NewManifest(*mp)
 	if err != nil {
 		return nil, fmt.Errorf("creating run manifest: %w", err)
 	}
@@ -412,13 +412,13 @@ func planRunNew(ctx context.Context, r *runResolved, intent runIntent, ovs map[s
 	if err != nil {
 		return nil, err
 	}
-	return &runPlan{Manifest: m, Orch: orch, Store: store}, nil
+	return &Plan{Manifest: m, Orch: orch, Store: store}, nil
 }
 
 // resolveRunConfigOverrides resolves every run setting through the full
 // precedence chain, from an explicit override map (CLI flags for the run
 // command, an empty map for the TUI).
-func resolveRunConfigOverrides(ovs map[string]config.Override) (*runResolved, error) {
+func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Override) (*runResolved, error) {
 	ov := func(name string) config.Override {
 		if ovs == nil {
 			return config.Override{}
@@ -430,16 +430,16 @@ func resolveRunConfigOverrides(ovs map[string]config.Override) (*runResolved, er
 		return o
 	}
 	resolve := func(name string) (string, bool, error) {
-		return appConfig.GetString(name, ov(name))
+		return cfg.GetString(name, ov(name))
 	}
 	resolveInt := func(name string) (int, bool, error) {
-		return appConfig.GetInt(name, ov(name))
+		return cfg.GetInt(name, ov(name))
 	}
 	resolveFloat := func(name string) (float64, bool, error) {
-		return appConfig.GetFloat(name, ov(name))
+		return cfg.GetFloat(name, ov(name))
 	}
 	resolveBool := func(name string) (bool, bool, error) {
-		return appConfig.GetBool(name, ov(name))
+		return cfg.GetBool(name, ov(name))
 	}
 
 	r := &runResolved{}
@@ -519,7 +519,7 @@ func resolveRunConfigOverrides(ovs map[string]config.Override) (*runResolved, er
 	// resolved value alone cannot tell "the user chose a profile" from
 	// "nothing was configured": only a non-default source counts. Otherwise
 	// every run would require a profiles root just to read the default name.
-	profilesName, nameSource, err := appConfig.Resolve(config.SettingProfilesName, config.Override{})
+	profilesName, nameSource, err := cfg.Resolve(config.SettingProfilesName, config.Override{})
 	if err != nil {
 		return nil, err
 	}
@@ -541,7 +541,7 @@ func resolveRunConfigOverrides(ovs map[string]config.Override) (*runResolved, er
 	// config file) provided a value — i.e. where the resolution fell to the
 	// built-in default or came back unset. The resolution must be repeated
 	// with the CLI overrides so an explicit --language is not mislabeled.
-	if _, r.languageSource, err = appConfig.Resolve(config.SettingDefaultsLanguage, ov(config.SettingDefaultsLanguage)); err != nil {
+	if _, r.languageSource, err = cfg.Resolve(config.SettingDefaultsLanguage, ov(config.SettingDefaultsLanguage)); err != nil {
 		return nil, err
 	}
 	if r.language == "" {
@@ -570,7 +570,7 @@ func resolveRunConfigOverrides(ovs map[string]config.Override) (*runResolved, er
 	if r.format, _, err = resolve(config.SettingOutputFormat); err != nil {
 		return nil, err
 	}
-	if _, r.formatSource, err = appConfig.Resolve(config.SettingOutputFormat, ov(config.SettingOutputFormat)); err != nil {
+	if _, r.formatSource, err = cfg.Resolve(config.SettingOutputFormat, ov(config.SettingOutputFormat)); err != nil {
 		return nil, err
 	}
 	if r.format == "" {
@@ -675,7 +675,7 @@ func resumePublication(m *run.Manifest, r *runResolved) (*editorial.Preset, erro
 // from the profiles root (the historical behavior, unchanged).
 //
 // ok is false when no profile applies at all.
-func selectProfile(preset *editorial.Preset, r *runResolved, intent runIntent) (root, spec string, ok bool) {
+func selectProfile(preset *editorial.Preset, r *runResolved, intent Intent) (root, spec string, ok bool) {
 	spec = intent.ProfileSpec
 	if spec == "" && r.profilesNameSet {
 		spec = r.profilesName
@@ -761,7 +761,7 @@ func loadRunProfile(ctx context.Context, root, spec string, fromBundle bool) (*r
 
 // loadRunProfileInstance loads only the profile instance (used by the resume
 // path, which must not re-derive manifest metadata).
-func loadRunProfileInstance(ctx context.Context, r *runResolved, preset *editorial.Preset, intent runIntent) (profiles.Injector, error) {
+func loadRunProfileInstance(ctx context.Context, r *runResolved, preset *editorial.Preset, intent Intent) (profiles.Injector, error) {
 	root, spec, ok := selectProfile(preset, r, intent)
 	if !ok {
 		return nil, nil

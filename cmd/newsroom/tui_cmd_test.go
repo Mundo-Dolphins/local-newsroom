@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
-	"github.com/Mundo-Dolphins/local-newsroom/internal/profiles"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/tui"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
@@ -134,14 +134,13 @@ func TestTuiDTOMapping(t *testing.T) {
 	}
 	id := buildFailedRun(t, store, root)
 
-	app := &tuiApp{
-		cfg:           config.New(nil, ""),
-		workspaceRoot: root,
-		workspaceName: "default",
-		store:         store,
+	a, err := app.New(app.Options{Config: config.New(nil, ""), WorkspaceRoot: root, WorkspaceName: "default"})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
 	}
+	_ = store // the fixture store; the service opens its own handle on the same root
 
-	infos, err := app.ListRuns(context.Background())
+	infos, err := a.ListRuns(context.Background())
 	if err != nil {
 		t.Fatalf("ListRuns: %v", err)
 	}
@@ -168,7 +167,7 @@ func TestTuiDTOMapping(t *testing.T) {
 		t.Errorf("Artifacts = %d, want 1", info.Artifacts)
 	}
 
-	d, err := app.RunDetail(context.Background(), string(id))
+	d, err := a.RunDetail(context.Background(), string(id))
 	if err != nil {
 		t.Fatalf("RunDetail: %v", err)
 	}
@@ -253,13 +252,12 @@ func TestTuiDTOMappingSucceededRun(t *testing.T) {
 		t.Fatalf("SaveManifest: %v", err)
 	}
 
-	app := &tuiApp{
-		cfg:           config.New(nil, ""),
-		workspaceRoot: root,
-		workspaceName: "default",
-		store:         store,
+	a, err := app.New(app.Options{Config: config.New(nil, ""), WorkspaceRoot: root, WorkspaceName: "default"})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
 	}
-	d, err := app.RunDetail(context.Background(), string(id))
+	_ = store // the fixture store; the service opens its own handle on the same root
+	d, err := a.RunDetail(context.Background(), string(id))
 	if err != nil {
 		t.Fatalf("RunDetail: %v", err)
 	}
@@ -271,46 +269,6 @@ func TestTuiDTOMappingSucceededRun(t *testing.T) {
 			t.Errorf("stage %d (%s) status = %q, want succeeded", i, s.Name, s.Status)
 		}
 	}
-}
-
-// TestListProfiles walks a synthetic profiles tree.
-func TestListProfiles(t *testing.T) {
-	root := t.TempDir()
-	mk := func(p string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("# x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mk(filepath.Join(root, profiles.AuthorsDir, "javi", "style.md"))
-	mk(filepath.Join(root, "pub1", profiles.AuthorsDir, "ana", "style.md"))
-	mk(filepath.Join(root, "pub1", profiles.AuthorsDir, "bob", "style.md"))
-	mk(filepath.Join(root, "pub2", profiles.AuthorsDir, "ana", "style.md"))
-	mk(filepath.Join(root, "notauth", "style.md")) // a plain directory, no authors
-
-	got, err := listProfiles(root)
-	if err != nil {
-		t.Fatalf("listProfiles: %v", err)
-	}
-	var specs []string
-	for _, p := range got {
-		specs = append(specs, p.Spec)
-	}
-	want := []string{"javi", "pub1/ana", "pub1/bob", "pub2/ana"}
-	if strings.Join(specs, ",") != strings.Join(want, ",") {
-		t.Errorf("profiles = %v, want %v", specs, want)
-	}
-}
-
-// tfworkspaceDefault returns the declared default of the --workspace-root flag.
-func tfworkspaceDefault() string {
-	if f := tuiCmd.Flags().Lookup("workspace-root"); f != nil {
-		return f.DefValue
-	}
-	return ".newsroom"
 }
 
 // isolateTuiWorkspace points the tui command flags at a throwaway workspace
@@ -385,11 +343,11 @@ profiles:
 	swapAppConfig(t, config.New(f, cfgFile))
 
 	isolateTuiWorkspace(t)
-	app, err := newTuiApp()
+	a, err := newTuiApp()
 	if err != nil {
 		t.Fatalf("newTuiApp: %v", err)
 	}
-	info, err := app.Info()
+	info, err := a.Info()
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
@@ -423,27 +381,27 @@ func TestTuiAppStartNewRunValidation(t *testing.T) {
 	setHermeticEnv(t)
 	swapAppConfig(t, config.New(nil, ""))
 	isolateTuiWorkspace(t)
-	app, err := newTuiApp()
+	a, err := newTuiApp()
 	if err != nil {
 		t.Fatalf("newTuiApp: %v", err)
 	}
 
 	// Explicit mode with no URLs cannot start.
-	_, err = app.StartNewRun(context.Background(), tui.NewRunIntent{
+	_, err = a.StartNewRun(context.Background(), tui.NewRunIntent{
 		Topic: "x", SourceMode: "explicit",
 	})
 	if err == nil || !strings.Contains(err.Error(), "source") {
 		t.Errorf("explicit without URLs: err = %v, want a source error", err)
 	}
 	// Auto mode without a search endpoint cannot start.
-	_, err = app.StartNewRun(context.Background(), tui.NewRunIntent{
+	_, err = a.StartNewRun(context.Background(), tui.NewRunIntent{
 		Topic: "x", SourceMode: "auto",
 	})
 	if err == nil || !strings.Contains(err.Error(), "search") {
 		t.Errorf("auto without search: err = %v, want a search error", err)
 	}
 	// No cycle must have been started.
-	if got := app.InFlight(); got != "" {
+	if got := a.InFlight(); got != "" {
 		t.Errorf("InFlight = %q, want empty after validation failures", got)
 	}
 }
@@ -454,73 +412,18 @@ func TestTuiAppResumeAndRetryErrors(t *testing.T) {
 	setHermeticEnv(t)
 	swapAppConfig(t, config.New(nil, ""))
 	isolateTuiWorkspace(t)
-	app, err := newTuiApp()
+	a, err := newTuiApp()
 	if err != nil {
 		t.Fatalf("newTuiApp: %v", err)
 	}
 
-	err = app.ResumeRun(context.Background(), "run-does-not-exist")
+	err = a.ResumeRun(context.Background(), "run-does-not-exist")
 	if err == nil {
 		t.Error("resuming a missing run must fail")
 	}
-	err = app.RetryStage(context.Background(), "run-does-not-exist", "write")
+	err = a.RetryStage(context.Background(), "run-does-not-exist", "write")
 	if err == nil {
 		t.Error("retrying a missing run must fail")
-	}
-}
-
-// TestTuiAppBeginCycleLifecycle exercises the single-flight cycle management
-// (begin, cancel, done, in-flight reporting, graceful drain) without the
-// pipeline: the work function is a stub.
-func TestTuiAppBeginCycleLifecycle(t *testing.T) {
-	setHermeticEnv(t)
-	swapAppConfig(t, config.New(nil, ""))
-	isolateTuiWorkspace(t)
-	app, err := newTuiApp()
-	if err != nil {
-		t.Fatalf("newTuiApp: %v", err)
-	}
-
-	m, err := run.NewManifest(run.NewManifestParams{
-		Workspace:  run.Workspace{Name: "default", Path: app.workspaceRoot},
-		Topic:      "stub",
-		SourceMode: run.SourceModeExplicit,
-		Stages:     run.CanonicalStages(),
-	})
-	if err != nil {
-		t.Fatalf("NewManifest: %v", err)
-	}
-	plan := &runPlan{Manifest: m}
-
-	// Work blocks until the cycle context is cancelled (simulates a long
-	// pipeline waiting to be cancelled).
-	err = app.beginCycle(context.Background(), plan, func() (string, bool, error) {
-		<-app.runCtx.Done()
-		return string(m.ID), true, nil
-	})
-	if err != nil {
-		t.Fatalf("beginCycle: %v", err)
-	}
-	if got := app.InFlight(); got != string(m.ID) {
-		t.Fatalf("InFlight = %q, want the run id", got)
-	}
-	// A second cycle must be refused while one is in flight.
-	if err := app.beginCycle(context.Background(), plan, func() (string, bool, error) {
-		return "x", true, nil
-	}); err == nil {
-		t.Error("a second beginCycle while one is running must be refused")
-	}
-	// Cancel and drain.
-	app.Cancel()
-	deadline := time.After(10 * time.Second)
-	select {
-	case <-app.Done():
-	case <-deadline:
-		t.Fatal("the cycle did not finish after cancellation")
-	}
-	app.waitInFlight()
-	if got := app.InFlight(); got != "" {
-		t.Errorf("InFlight = %q after completion, want empty", got)
 	}
 }
 
@@ -532,21 +435,23 @@ func TestTuiAppFullRun(t *testing.T) {
 	h := newRunHarness(t, "pass")
 
 	swapAppConfig(t, config.New(nil, ""))
-	tf.workspaceRoot = h.workspace
-	t.Cleanup(func() { tf.workspaceRoot = tfworkspaceDefault() })
-	app, err := newTuiApp()
+	a, err := app.New(app.Options{
+		Config:        config.New(nil, ""),
+		WorkspaceRoot: h.workspace,
+		Overrides: map[string]config.Override{
+			config.SettingLLMBaseURL:   {Value: h.llmSrv.URL, Changed: true},
+			config.SettingLLMModel:     {Value: "test-model", Changed: true},
+			config.SettingLLMAPIKey:    {Value: "test-key", Changed: true},
+			config.SettingLLMTimeout:   {Value: "30", Changed: true},
+			config.SettingFetchTimeout: {Value: "30", Changed: true},
+		},
+	})
 	if err != nil {
-		t.Fatalf("newTuiApp: %v", err)
+		t.Fatalf("app.New: %v", err)
 	}
-	app.overrides = map[string]config.Override{
-		config.SettingLLMBaseURL:   {Value: h.llmSrv.URL, Changed: true},
-		config.SettingLLMModel:     {Value: "test-model", Changed: true},
-		config.SettingLLMAPIKey:    {Value: "test-key", Changed: true},
-		config.SettingLLMTimeout:   {Value: "30", Changed: true},
-		config.SettingFetchTimeout: {Value: "30", Changed: true},
-	}
+	svc := &tuiApp{App: a}
 
-	id, err := app.StartNewRun(context.Background(), tui.NewRunIntent{
+	id, err := svc.StartNewRun(context.Background(), tui.NewRunIntent{
 		Topic:      "Miami Dolphins rookie",
 		Format:     "article",
 		SourceMode: "explicit",
@@ -557,14 +462,14 @@ func TestTuiAppFullRun(t *testing.T) {
 	}
 	deadline := time.After(120 * time.Second)
 	select {
-	case <-app.Done():
+	case <-svc.Done():
 	case <-deadline:
-		t.Fatalf("the run did not finish within the deadline (in flight: %q)", app.InFlight())
+		t.Fatalf("the run did not finish within the deadline (in flight: %q)", svc.InFlight())
 	}
-	if got := app.InFlight(); got != "" {
+	if got := svc.InFlight(); got != "" {
 		t.Errorf("InFlight = %q after completion", got)
 	}
-	d, err := app.RunDetail(context.Background(), id)
+	d, err := svc.RunDetail(context.Background(), id)
 	if err != nil {
 		t.Fatalf("RunDetail: %v", err)
 	}
@@ -588,23 +493,6 @@ func TestTuiAppFullRun(t *testing.T) {
 	}
 }
 
-// TestSourceModeFromString maps wizard labels to manifest source modes.
-func TestSourceModeFromString(t *testing.T) {
-	cases := map[string]run.SourceMode{
-		"auto (search)":       run.SourceModeDiscovered,
-		"discovered (search)": run.SourceModeDiscovered,
-		"explicit":            run.SourceModeExplicit,
-		"supplement":          run.SourceModeSupplement,
-		"":                    run.SourceModeDiscovered,
-	}
-	for in, want := range cases {
-		if got := sourceModeFromString(in); got != want {
-			t.Errorf("sourceModeFromString(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-// TestWarningAndErrorText renders run-level warning/error summaries.
 func TestWarningAndErrorText(t *testing.T) {
 	if got := warningText(run.Warning{Code: "slow_stage", Message: "verify took a while"}); got != "slow_stage: verify took a while" {
 		t.Errorf("warningText = %q", got)

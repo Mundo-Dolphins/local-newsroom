@@ -965,15 +965,25 @@ func (m Model) freshWizard() wizard {
 	m.wiz = w
 	m.buildWizardRecipes()
 	w = m.wiz
-	// Prefill the selectors from the configured defaults when known.
+	// Prefill the selectors from the configured defaults when known. The
+	// publication preset's own profile reference wins when a publication is
+	// selected (issue #172); profiles.name remains the fallback.
 	for i, p := range m.info.Profiles {
 		w.profile.opts = append(w.profile.opts, option{
 			label:   p.Spec,
 			enabled: true,
 			Detail:  p.Detail,
 		})
-		if p.Spec == m.info.ProfilesDefault {
+		if p.Spec == m.info.ProfilesDefault || p.Spec == m.info.ProfilePreset {
 			w.profile.sel = i + 1 // index 0 is "(none)"
+		}
+	}
+	if m.info.ProfilePreset != "" {
+		for i, o := range w.profile.opts {
+			if o.label == m.info.ProfilePreset {
+				w.profile.sel = i + 1
+				break
+			}
 		}
 	}
 	w.format.sel = m.formatIndex(m.info.OutputFormat)
@@ -1012,13 +1022,20 @@ func (m *Model) buildWizardProfile() {
 	if m.wiz.profile.sel >= len(m.wiz.profile.opts) {
 		m.wiz.profile.sel = 0
 	}
-	if m.info.ProfilesDefault == "" {
+	if m.info.ProfilesDefault == "" && m.info.ProfilePreset == "" {
 		return
 	}
-	for i, o := range m.wiz.profile.opts {
-		if o.label == m.info.ProfilesDefault {
-			m.wiz.profile.sel = i
-			return
+	// The publication preset's profile reference preselects first; the
+	// profiles.name default is the fallback.
+	for _, want := range []string{m.info.ProfilePreset, m.info.ProfilesDefault} {
+		if want == "" {
+			continue
+		}
+		for i, o := range m.wiz.profile.opts {
+			if o.label == want {
+				m.wiz.profile.sel = i
+				return
+			}
 		}
 	}
 }
