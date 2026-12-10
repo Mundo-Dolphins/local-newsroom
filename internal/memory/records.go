@@ -117,8 +117,25 @@ type SuggestionRecord struct {
 	// TargetID is the stable ID of the profile or recipe being refined.
 	TargetID string `json:"target_id,omitempty"`
 
+	// TargetScope names the aspect of the target being refined: one of the
+	// suggestion targets ("author_style", "common_style", "vocabulary",
+	// "facts_policy", "recipe_instructions") or another consumer-defined
+	// label. Empty means the suggestion does not declare a scope.
+	TargetScope string `json:"target_scope,omitempty"`
+
 	// Proposal is the suggested change, in plain language.
 	Proposal string `json:"proposal"`
+
+	// Wording is the concrete wording suggested for addition to the target
+	// (the exact text the reviewer would approve). Optional: human-written
+	// suggestions may propose a change without dictating wording.
+	Wording string `json:"wording,omitempty"`
+
+	// Evidence lists the stable IDs of the memory records that support the
+	// suggestion (e.g. the editorial feedback records of a repeated pattern).
+	// Evidence is provenance for the proposal: it lets a reviewer trace the
+	// suggestion back to the exact feedback it was generated from.
+	Evidence []string `json:"evidence,omitempty"`
 
 	// ProposedChange is an optional structured representation of the change,
 	// e.g. {"field": "voice", "from": "...", "to": "..."}.
@@ -147,6 +164,10 @@ const (
 	// SuggestionRejected: a human declined it.
 	SuggestionRejected SuggestionStatus = "rejected"
 
+	// SuggestionDeferred: a human postponed the decision; the suggestion
+	// stays reviewable (a later decision may still be recorded).
+	SuggestionDeferred SuggestionStatus = "deferred"
+
 	// SuggestionApplied: the change was applied to the target profile/recipe.
 	SuggestionApplied SuggestionStatus = "applied"
 )
@@ -156,6 +177,7 @@ var AllSuggestionStatuses = []SuggestionStatus{
 	SuggestionProposed,
 	SuggestionApproved,
 	SuggestionRejected,
+	SuggestionDeferred,
 	SuggestionApplied,
 }
 
@@ -177,6 +199,11 @@ func (v SuggestionRecord) Validate() error {
 	}
 	if v.Proposal == "" {
 		return fmt.Errorf("suggestion record: proposal is required")
+	}
+	for _, id := range v.Evidence {
+		if id == "" {
+			return fmt.Errorf("suggestion record: evidence entries must be non-empty")
+		}
 	}
 	if _, err := ParseSuggestionStatus(string(v.Status)); err != nil {
 		return err

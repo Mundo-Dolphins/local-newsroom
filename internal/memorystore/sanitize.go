@@ -146,8 +146,22 @@ func (s *ProductionSanitizer) redactValue(rec *memory.MemoryRecord, sz *run.Sani
 		return rec.EncodeValue(val, rec.UpdatedAt)
 	case memory.SuggestionRecord:
 		val.Proposal, _ = sz.Sanitize(val.Proposal)
+		val.Wording, _ = sz.Sanitize(val.Wording)
+		val.TargetID, _ = sz.Sanitize(val.TargetID)
+		for i := range val.Evidence {
+			val.Evidence[i], _ = sz.Sanitize(val.Evidence[i])
+		}
 		for k := range val.ProposedChange {
 			val.ProposedChange[k], _ = sz.Sanitize(val.ProposedChange[k])
+		}
+		return rec.EncodeValue(val, rec.UpdatedAt)
+	case memory.PatternRecord:
+		val.SampleFeedback, _ = sz.Sanitize(val.SampleFeedback)
+		val.Notes, _ = sz.Sanitize(val.Notes)
+		for i := range val.Occurrences {
+			val.Occurrences[i].Feedback, _ = sz.Sanitize(val.Occurrences[i].Feedback)
+			val.Occurrences[i].Author, _ = sz.Sanitize(val.Occurrences[i].Author)
+			val.Occurrences[i].SubjectName, _ = sz.Sanitize(val.Occurrences[i].SubjectName)
 		}
 		return rec.EncodeValue(val, rec.UpdatedAt)
 	case memory.RecipeExecutionRecord:
