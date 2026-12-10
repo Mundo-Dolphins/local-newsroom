@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165) and their orchestration in `internal/workflowrun` (issue #166); provenance-aware dataset comparison in `internal/datasetdiff` (issue #167); local editorial analytics in `internal/analytics` (issue #168)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165) and their orchestration in `internal/workflowrun` (issue #166); provenance-aware dataset comparison in `internal/datasetdiff` (issue #167); local editorial analytics in `internal/analytics` (issue #168); TUI views for the whole v0.8 surface in `internal/tui/structured.go` (issue #169)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -303,6 +303,36 @@ yields byte-identical JSON output (reproducible metrics).
 
 `newsroom analytics [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--eval-dir DIR]... [--format text|json] [--db-path PATH]`
 — the end date is inclusive. Output states the no-telemetry guarantee.
+
+## TUI views for datasets, evaluations and workflows (issue #169)
+
+`internal/tui/structured.go` adds a presentation-only v0.8 screen
+(`newsroom tui --data-root <dir>`, opened with `d` from the run list).
+The screen holds the `StructuredService` interface, display DTOs and the
+Model/rendering state machine — **no business logic**: the application
+layer (`cmd/newsroom/tui_structured.go`) assembles the DTOs from the
+persisted artifacts (`*-dataset-*.json`, `dataset-validation-*.json`,
+`recipe-eval-*.json`, `dataset-diff-*.json`, `workflow-state-*.json`)
+and the local services (recommendation, analytics).
+
+Sections: **datasets** (paginated rows, 12 per page, filter with `/`,
+provenance rendered only on demand with `p`), **findings** (completeness
+findings for the selected dataset), **evaluations**, **recommend**
+(advisory ranking for a typed topic), **workflows** (child-run progress
+per step), **trends** (newest dataset comparison, counts and row
+outcomes, "descriptive only"), **analytics** (local metrics summary,
+"no telemetry").
+
+Safety rules honoured:
+
+- **Recommendations require confirmation**: `enter` arms an explicit
+  yes/no modal; only a confirmed run starts a background run. Declining
+  runs nothing. Recommendations never auto-execute.
+- Large datasets are **paginated and filtered**, never rendered in full.
+- Provenance is shown **on demand** (the `p` toggle).
+- Unreadable artifacts are skipped, never fatal; a missing `--data-root`
+  simply removes the `d` entry point (graceful degradation, like the
+  memory screen).
 
 ## What is deliberately NOT here
 

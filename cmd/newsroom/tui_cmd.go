@@ -61,6 +61,7 @@ equivalent.`,
 type tuiFlags struct {
 	workspace     string
 	workspaceRoot string
+	dataRoot      string
 }
 
 // tf are the tui command flags.
@@ -70,6 +71,7 @@ func init() {
 	f := tuiCmd.Flags()
 	f.StringVar(&tf.workspace, "workspace", "default", "workspace name whose runs are shown")
 	f.StringVar(&tf.workspaceRoot, "workspace-root", ".newsroom", "workspace root directory")
+	f.StringVar(&tf.dataRoot, "data-root", "", "root directory of persisted v0.8 artifacts (datasets, evaluations, comparisons, workflow state); enables the v0.8 screen")
 	rootCmd.AddCommand(tuiCmd)
 }
 
@@ -518,14 +520,26 @@ func doTui(cmd *cobra.Command, _ []string) error {
 	}
 	// The memory & feedback screen (v0.7) is optional: a memory store that
 	// cannot be opened degrades the TUI (no "m" entry point), never fails it.
+	var memApp *tuiMemoryApp
 	var mem tui.MemoryService
-	if memApp, err := newTuiMemoryApp(cmd); err != nil {
+	if app2, err := newTuiMemoryApp(cmd); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: memory screen unavailable: %v\n", err)
 	} else {
+		memApp = app2
 		mem = memApp
 		defer func() { _ = memApp.Close() }()
 	}
-	program := tea.NewProgram(&teaAdapter{m: tui.NewWithMemory(app, app, mem)}, tea.WithAltScreen(), tea.WithContext(cmd.Context()))
+	// The v0.8 screen (issue #169) is optional too: without --data-root (or
+	// with an unreadable root) there is simply no "d" entry point.
+	var v08 tui.StructuredService
+	if strings.TrimSpace(tf.dataRoot) != "" {
+		if v08App, err := newTuiStructuredApp(cmd, tf.dataRoot, memoryForTui(memApp), app.StartNewRun); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: v0.8 screen unavailable: %v\n", err)
+		} else {
+			v08 = v08App
+		}
+	}
+	program := tea.NewProgram(&teaAdapter{m: tui.NewWithStructured(app, app, mem, v08)}, tea.WithAltScreen(), tea.WithContext(cmd.Context()))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("tui: %w", err)
 	}
