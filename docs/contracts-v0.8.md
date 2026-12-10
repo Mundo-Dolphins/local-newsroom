@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165) and their orchestration in `internal/workflowrun` (issue #166)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) its CLI in `newsroom recipes test` (issue #163); recipe recommendation in `internal/reciperec` (issue #164); composable workflow contracts in `internal/workflows` (issue #165) and their orchestration in `internal/workflowrun` (issue #166); provenance-aware dataset comparison in `internal/datasetdiff` (issue #167)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -235,6 +235,33 @@ neither relax nor strengthen what its pinned recipe enforces.
   rejected (content-addressed StableID mismatch).
 - **Input mapping**: `from` passes workflow input values; `from_step`
   passes the referenced step's declared output.
+
+## Provenance-aware dataset comparison (issue #167)
+
+`internal/datasetdiff` compares two datasets that declare the **same
+schema ID** (anything else is an explicit refusal — no silent coercion):
+
+- **Alignment**: rows are keyed by rendered values of 1..8 key fields
+  (the schema's uniqueness key is the natural pick). A row missing a key
+  field is keyed under a `(missing-key:<row-id>)` sentinel so **no row is
+  ever silently dropped** — key-less rows compare as added/removed, which
+  is explicit rather than coerced.
+- **Outcomes** per key: `added`, `removed`, `changed`, `unchanged`, with
+  sorted deterministic row lists and counts.
+- **Numeric deltas**: when both sides carry present numbers, the field
+  change carries `delta = current - previous`. Deltas are descriptive:
+  the package **never infers causality** ("X went up" is a fact; "Y
+  caused it" is not).
+- **Two-sided provenance**: every field change carries each side's
+  field-level `source_ids`/`claim_ids` — the comparison never drops
+  evidence.
+- **Persistence**: the content-addressed artifact
+  (`dataset-diff-<16 hex>`) persists as
+  `dataset-diff-<stable-id>.json`.
+
+Supports current-vs-previous event, week-over-week, year-over-year,
+before/after and historical-trend comparisons — all strictly
+descriptive.
 
 ## What is deliberately NOT here
 
