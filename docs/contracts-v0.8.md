@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160); deterministic unit mapping in `internal/datasetunits` (issue #161); recipe evaluation framework in `internal/recipeeval` (issue #162) and its CLI in `newsroom recipes test` (issue #163)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -132,6 +132,16 @@ dataset -> validate -> derive actionable gaps -> targeted follow-up queries
 - **Evaluate**: the `Evaluator` runs cases through an `Executor` (any offline realization — a fake-LLM orchestrator, a recorded replay, or the built-in deterministic `StaticExecutor`) and asserts structural/semantic properties: completeness, factual traceability, structure, dataset provenance and output invariants. **No exact prose matching** — only absence checks and structural assertions.
 - **Results**: a machine-readable `Report` (per-case pass/fail, finding codes localized to dataset/row/field/unit/role, duration, pass rate) with a content-addressed `StableID` — identical outcomes produce identical report IDs — persisted via `PersistReport` as `recipe-eval-<id>.json`.
 - An executor failure fails only its own case; the evaluation never aborts.
+
+## Recipe evaluation CLI (issue #163)
+
+`newsroom recipes test [recipe-id]` exposes the evaluation framework (#162) on the CLI:
+
+- **Discovery**: cases are YAML documents under `<root>/common/evals/` and `<root>/authors/<author>/evals/` (same layering as recipes); a positional argument filters by recipe id.
+- **Two evaluation passes, both offline**:
+  1. structural consistency of every case against the resolved recipe (unknown inputs, missing required inputs, unknown datasets/fields, unknown blueprint roles) — always runs;
+  2. behavior assertions against recorded results (`--replay <dir>`, one JSON per case id) using the framework's `CheckResult` — a case without a recording fails.
+- **Output**: text summary (per-case outcome, failure categories — completeness / provenance / output units / recipe constraints — durations, totals) or `--format json` (the machine-readable report). Both modes exit non-zero when any case fails; `--output-dir` persists the report artifact; `--baseline <report.json>` reports regressions (pass→fail) and newly passing cases vs a previous run.
 
 ## What is deliberately NOT here
 
