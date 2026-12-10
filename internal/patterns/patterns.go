@@ -288,6 +288,12 @@ func (s *Store) patternToRecord(pattern Pattern) *memory.MemoryRecord {
 		Kind: "pattern",
 		Name: s.patternID(pattern),
 	}
+	// Aggregated editor feedback is a medium-confidence, slow-moving view:
+	// the record store requires both fields, and patterns must never claim
+	// high confidence about a human's writing habits.
+	rec.Confidence = memory.ConfidenceMedium
+	rec.Volatility = memory.VolatileStatic
+	rec.Freshness = memory.Freshness{LastVerifiedAt: s.now()}
 
 	// Create pattern occurrences
 	var occurrences []memory.PatternOccurrence

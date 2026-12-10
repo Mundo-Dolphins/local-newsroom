@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -275,6 +274,10 @@ func buildFeedbackReport(id run.RunID, fs *run.FinalState, res *editorialedit.Re
 // printFeedback renders the text-mode output.
 func printFeedback(cmd *cobra.Command, report *feedbackReport, analyzeErr error) {
 	out := cmd.OutOrStdout()
+	if strings.EqualFold(strings.TrimSpace(fl4.format), "json") {
+		_, _ = fmt.Fprintln(out, marshalJSON(report))
+		return
+	}
 	_, _ = fmt.Fprintf(out, "Run:          %s\n", report.RunID)
 	_, _ = fmt.Fprintf(out, "Documents:    %s  vs  %s\n", report.GeneratedPath, report.FinalPath)
 	if report.Identical {
@@ -308,5 +311,3 @@ func orDash(s string) string {
 	}
 	return s
 }
-
-var _ = json.Marshal
