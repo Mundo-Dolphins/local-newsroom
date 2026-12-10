@@ -391,6 +391,39 @@ func TestPersistArtifact(t *testing.T) {
 	}
 }
 
+func TestValidateMinSourcesPerRow(t *testing.T) {
+	d := testDataset(
+		present("r1", map[string]contracts.FieldValue{"name": strField("Ada")}, "src-1"),
+		present("r2", map[string]contracts.FieldValue{"name": strField("Bea")}, "src-1", "src-2"),
+	)
+	res, err := newEngine().Validate(testSchema(), d, Config{MinSourcesPerRow: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range res.Findings {
+		if f.Code == RuleRowSourceMinimum && f.RowID == "r1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("row-source-minimum not flagged: %+v", res.Findings)
+	}
+	if OutcomeOf(res) != OutcomeFail {
+		t.Errorf("outcome = %q, want FAIL", OutcomeOf(res))
+	}
+	// Zero disables the rule.
+	res2, err := newEngine().Validate(testSchema(), d, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res2.Findings {
+		if f.Code == RuleRowSourceMinimum {
+			t.Errorf("rule fired when disabled: %+v", f)
+		}
+	}
+}
+
 func TestOutcomeOfNil(t *testing.T) {
 	if got := OutcomeOf(nil); got != OutcomeFail {
 		t.Errorf("nil outcome = %q", got)

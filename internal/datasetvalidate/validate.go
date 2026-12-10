@@ -61,6 +61,7 @@ const (
 	RuleOrdering         = "ordering"
 	RuleGroupMembership  = "group-membership"
 	RuleCrossField       = "cross-field"
+	RuleRowSourceMinimum = "row-source-minimum"
 )
 
 // Severities for rule overrides.
@@ -116,6 +117,11 @@ type CrossFieldRule struct {
 // Config tunes the rule set. Zero value = all rules with default
 // severities and no extra expectations.
 type Config struct {
+	// MinSourcesPerRow, when > 0, requires every row to carry at least
+	// that many source references (recipe completeness declarations use
+	// this; issue #160).
+	MinSourcesPerRow int
+
 	// SeverityOverrides maps rule codes to "error" or "warning".
 	SeverityOverrides map[string]string
 
@@ -186,6 +192,7 @@ func (e *Engine) Validate(schema *contracts.DatasetSchema, dataset *contracts.Da
 	v.runUniqueKeys()
 	v.runDuplicateRows()
 	v.runProvenance()
+	v.runSourceMinimum()
 	v.runTypeConsistency()
 	v.runOrdering()
 	v.runGroups()
@@ -381,6 +388,20 @@ func (v *validator) runProvenance() {
 		}
 		v.checkDangling(row.RowID, "", row.SourceIDs, v.kb["sources"], "source")
 		v.checkDangling(row.RowID, "", row.ClaimIDs, v.kb["claims"], "claim")
+	}
+}
+
+// runSourceMinimum enforces the per-row minimum source count declared in
+// the recipe's completeness expectations.
+func (v *validator) runSourceMinimum() {
+	if v.cfg.MinSourcesPerRow <= 0 {
+		return
+	}
+	for _, row := range v.dataset.Rows {
+		if len(row.SourceIDs) < v.cfg.MinSourcesPerRow {
+			v.addWith(RuleRowSourceMinimum, row.RowID, "",
+				fmt.Sprintf("row carries %d source references, minimum is %d", len(row.SourceIDs), v.cfg.MinSourcesPerRow))
+		}
 	}
 }
 

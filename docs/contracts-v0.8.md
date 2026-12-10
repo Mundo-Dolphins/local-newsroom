@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159)
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); validation engine in `internal/datasetvalidate` (issue #158); gap-driven follow-up in `internal/datasetfollowup` (issue #159); pre-Writer gate in `internal/datasetgate` (issue #160)
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -102,6 +102,16 @@ dataset -> validate -> derive actionable gaps -> targeted follow-up queries
 - **Provenance preserved, nothing invented**: follow-up evidence joins the original evidence base and the dataset is re-extracted through the strict extraction engine (#157), so every value still cites real evidence.
 - **Graceful degradation**: a failed gathering or extraction round keeps the best dataset so far and records why the loop stopped (`StopGatherFailed` / `StopExtractFailed`).
 - **Audit**: `PersistDataset` writes the initial and final dataset artifacts as deterministic JSON; validation artifacts use `datasetvalidate.Persist`.
+
+## Dataset completeness gate before the Writer (issue #160)
+
+[`internal/datasetgate`](../internal/datasetgate/) is the pre-Writer checkpoint: for every `datasets:` declaration of the recipe in force it loads the run's latest dataset artifact, validates it with the engine (#158) and records a decision — PASS / WARN / FAIL.
+
+- **Missing dataset is FAIL**: a recipe that declares a dataset and has no artifact for it never reaches the Writer silently.
+- **Recipe-declared severity**: `validation.severity: warning` degrades the completeness rules (required fields, cardinality, source minimums, ordering, groups, cross-field) to warnings — optional gaps WARN, never block. Integrity rules (citations, types, duplicates) always stay errors.
+- **Recipe declarations map directly**: `order_by` → ordering rule, `completeness.min_sources_per_row` → the engine's new `row-source-minimum` rule, field `required` flags → required-field findings.
+- **Review surfacing**: `RenderReport` prints the verdict with missing rows (`missing rows: N`), missing fields (`row/field`) and every finding; `PersistGate` writes the gate status as a deterministic JSON artifact for the run's durable record.
+- **Backward compatible**: recipes without `datasets:` pass the gate untouched (no decisions, PASS).
 
 ## What is deliberately NOT here
 
