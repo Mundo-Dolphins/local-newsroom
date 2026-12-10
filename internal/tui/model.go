@@ -19,6 +19,7 @@ const (
 	screenNew
 	screenRun
 	screenPublish // the controlled-publication review screen (v0.6)
+	screenMemory  // the memory & feedback screen (v0.7)
 )
 
 // confirmKind classifies a pending confirmation.
@@ -33,13 +34,20 @@ const (
 	confirmCancelPub  // cancel the in-flight publication cycle
 	confirmPubBack    // cancel the cycle and go back to the run view
 	confirmQuitPub    // cancel the cycle and quit the app
+	// v0.7 memory confirmations (screenMemory). No destructive action is
+	// ever bound to a single key: each of these is a modal yes/no prompt.
+	confirmInvalidate // invalidate the selected record (reason given)
+	confirmForget     // physically delete the selected record (irreversible)
+	confirmSuggestion // accept / reject / defer the selected suggestion
 )
 
 // confirm is a modal yes/no prompt layered over the current screen.
 type confirm struct {
-	kind   confirmKind
-	prompt string
-	detail string // optional second line ("" for a single-line prompt)
+	kind     confirmKind
+	prompt   string
+	detail   string // optional second line ("" for a single-line prompt)
+	id       string // record / suggestion id the action applies to (v0.7)
+	decision string // suggestion decision for confirmSuggestion (v0.7)
 }
 
 // pubPhase is the phase of the publication screen (screenPublish).
@@ -265,6 +273,20 @@ type Model struct {
 	pubPhase pubPhase
 	pubErr   string // last projection/approval error ("" when none)
 
+	// Memory state (screenMemory). memSvc is nil when the application does
+	// not offer the memory screen (the run list then offers no entry point).
+	memSvc         MemoryService
+	memSection     memSection
+	memRecords     []MemoryRecordView
+	memPatterns    []FeedbackPatternView
+	memSuggestions []SuggestionView
+	memStats       *MemoryStatsView
+	memRecSel      int
+	memQuery       entry // entity/search query line
+	memReason      entry // invalidation reason line
+	memTyping      bool  // the query line owns every key
+	memReasoning   bool  // the invalidation reason line owns every key
+
 	// confirm is a modal prompt layered over the current screen.
 	confirm *confirm
 }
@@ -310,6 +332,15 @@ func New(svc Service) Model {
 func NewWithPublication(svc Service, pub PublicationService) Model {
 	m := New(svc)
 	m.pubSvc = pub
+	return m
+}
+
+// NewWithMemory additionally binds the memory & feedback surface (v0.7).
+// mem is nil when the application does not offer the memory screen (the
+// run list then offers no entry point).
+func NewWithMemory(svc Service, pub PublicationService, mem MemoryService) Model {
+	m := NewWithPublication(svc, pub)
+	m.memSvc = mem
 	return m
 }
 
@@ -519,6 +550,33 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		return m, tea.Batch(m.loadPublicationState(m.pubRun, PublicationOptions{}), m.maybePollPub())
 
+	case memLoadedMsg:
+		if m.screen != screenMemory || msg.section != m.memSection {
+			return m, nil // stale load (the screen or section changed)
+		}
+		m.err = ""
+		if msg.err != nil {
+			m.err = "loading memory: " + msg.err.Error()
+			return m, nil
+		}
+		m.memStats = msg.stats
+		m.memRecords = msg.records
+		m.memPatterns = msg.patterns
+		m.memSuggestions = msg.suggestions
+		if m.memRecSel >= m.memItems() {
+			m.memRecSel = max(0, m.memItems()-1)
+		}
+		return m, nil
+
+	case memActionMsg:
+		m.confirm = nil
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			return m, nil
+		}
+		m.status = msg.note
+		return m, m.memReloadCurrent()
+
 	case refreshMsg:
 		return m, m.maybePoll()
 
@@ -645,6 +703,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m.handleRunKey(msg)
 	case screenPublish:
 		return m.handlePublishKey(msg)
+	case screenMemory:
+		return m.handleMemoryKey(msg)
 	}
 	return m, nil
 }
@@ -682,11 +742,23 @@ func (m Model) handleConfirmKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case confirmQuitPub:
 			m.pubSvc.CancelPublication()
 			return m, tea.Quit
+		case confirmInvalidate:
+			// The reason was typed before arming; carry it through the modal.
+			m.status = "invalidating record…"
+			return m, m.memInvalidateCmd(c.id, strings.TrimSpace(m.memReason.buf))
+		case confirmForget:
+			m.status = "forgetting record…"
+			return m, m.memForgetCmd(c.id)
+		case confirmSuggestion:
+			m.status = "recording decision…"
+			return m, m.memDecisionCmd(c.id, c.decision)
 		}
 	case "n", "N", "esc":
 		if c.kind == confirmQuitRunning {
 			m.status = ""
-		} else if c.kind >= confirmApprovePub {
+		} else if c.kind >= confirmApprovePub && c.kind <= confirmQuitPub {
+			m.status = "dismissed — nothing changed"
+		} else if c.kind >= confirmInvalidate {
 			m.status = "dismissed — nothing changed"
 		} else {
 			m.status = "cancel dismissed"
@@ -751,6 +823,12 @@ func (m Model) handleListKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.requestResume(m.runs[m.runSel].ID)
+	case "m":
+		if m.memSvc == nil {
+			m.status = "memory is not available in this workspace"
+			return m, nil
+		}
+		return m.gotoMemory()
 	}
 	return m, nil
 }

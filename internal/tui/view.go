@@ -99,9 +99,145 @@ func (m Model) renderBody(height int) string {
 		return m.renderRun(height)
 	case screenPublish:
 		return m.renderPublish(height)
+	case screenMemory:
+		return m.renderMemory(height)
 	default:
 		return m.renderList(height)
 	}
+}
+
+// renderMemory renders the memory & feedback screen (v0.7): a section bar
+// (stats / entity / stale / corrections / patterns / suggestions), the
+// selected section's records, and — when armed — the query or invalidation
+// reason input line. Presentation only: every row comes from a
+// MemoryService DTO.
+func (m Model) renderMemory(height int) string {
+	if m.memSvc == nil {
+		return lipgloss.Place(m.width, height, lipgloss.Center, lipgloss.Center, "Memory is not available in this workspace.")
+	}
+	var b strings.Builder
+
+	// Section bar with the active section highlighted.
+	var bar []string
+	for i, name := range memSectionNames {
+		if memSection(i) == m.memSection {
+			bar = append(bar, stFocus.Render("["+name+"]"))
+		} else {
+			bar = append(bar, stDim.Render(name))
+		}
+	}
+	b.WriteString(stHead.Render("Memory") + "  " + strings.Join(bar, " ") + "\n\n")
+
+	switch m.memSection {
+	case memStats:
+		if m.memStats == nil {
+			b.WriteString(stDim.Render("  loading…"))
+			break
+		}
+		s := m.memStats
+		fmt.Fprintf(&b, "  records %d   active %d   superseded %d   invalidated %d   stale %d\n\n",
+			s.Total, s.Active, s.Superseded, s.Invalidated, s.Stale)
+		b.WriteString(stHead.Render(fmt.Sprintf("  %-20s %8s %11s %12s", "kind", "active", "superseded", "invalidated")) + "\n")
+		for _, k := range s.ByKind {
+			fmt.Fprintf(&b, "  %-20s %8d %11d %12d\n", k.Kind, k.Active, k.Superseded, k.Invalidated)
+		}
+	case memPatterns:
+		if len(m.memPatterns) == 0 {
+			b.WriteString(stDim.Render("  No recurring feedback patterns."))
+			break
+		}
+		for i, p := range m.memPatterns {
+			row := fmt.Sprintf("%s ×%d  [%s]", p.Category, p.Occurrences, p.GroupKey)
+			if p.Sample != "" {
+				row += "  — " + p.Sample
+			}
+			if i == m.memRecSel {
+				b.WriteString(stFocus.Render("▸") + " " + row + "\n")
+			} else {
+				b.WriteString("  " + row + "\n")
+			}
+		}
+	case memSuggestions:
+		if len(m.memSuggestions) == 0 {
+			b.WriteString(stDim.Render("  No pending suggestions."))
+			break
+		}
+		for i, s := range m.memSuggestions {
+			prefix := "  "
+			if i == m.memRecSel {
+				prefix = stFocus.Render("▸") + " "
+			}
+			b.WriteString(prefix + truncate(fmt.Sprintf("%s [%s] %s", s.ID, s.Status, s.Kind), m.width-4) + "\n")
+			if i == m.memRecSel {
+				if s.Target != "" {
+					b.WriteString(stDim.Render("    target: "+s.Target) + "\n")
+				}
+				if s.Wording != "" {
+					b.WriteString("    wording:  " + truncate(s.Wording, max(8, m.width-14)) + "\n")
+				}
+				if s.Proposal != "" {
+					b.WriteString("    proposal: " + truncate(s.Proposal, max(8, m.width-14)) + "\n")
+				}
+				if len(s.Evidence) > 0 {
+					b.WriteString(stDim.Render("    evidence: "+truncate(strings.Join(s.Evidence, "; "), max(8, m.width-16))) + "\n")
+				}
+				b.WriteString(stDim.Render("    a accept   x reject   d defer") + "\n")
+			}
+		}
+	default:
+		// Query line (entity section / search).
+		if m.memSection == memEntity {
+			q := truncate(m.memQuery.buf, max(8, m.width-12))
+			if m.memTyping {
+				b.WriteString("  search: " + stFocus.Render(q+"▌") + "\n\n")
+			} else if strings.TrimSpace(m.memQuery.buf) != "" {
+				b.WriteString(stDim.Render("  filter: "+q) + "\n\n")
+			} else {
+				b.WriteString(stDim.Render("  / to search or look up an entity") + "\n\n")
+			}
+		}
+		if len(m.memRecords) == 0 {
+			b.WriteString(stDim.Render("  No records in this section."))
+			break
+		}
+		for i, r := range m.memRecords {
+			if i == m.memRecSel {
+				b.WriteString(stFocus.Render("▸") + " " + truncate(formatMemRecord(r), m.width-4) + "\n")
+				if len(r.Provenance) > 0 {
+					b.WriteString(stDim.Render("    provenance: "+truncate(strings.Join(r.Provenance, ", "), max(8, m.width-18))) + "\n")
+				}
+				if r.Summary != "" {
+					b.WriteString("    " + truncate(r.Summary, max(8, m.width-6)) + "\n")
+				}
+				b.WriteString(stDim.Render("    i invalidate (reason+confirm)   f forget (confirm!)   r reload") + "\n")
+			} else {
+				b.WriteString("  " + truncate(formatMemRecord(r), m.width-4) + "\n")
+			}
+		}
+	}
+
+	// Reason input line (invalidation), layered under the records.
+	if m.memReasoning {
+		b.WriteString("\n" + stWarn.Render("  invalidate reason: "+truncate(m.memReason.buf, max(8, m.width-24))+"▌") + "\n")
+		b.WriteString(stDim.Render("  enter to confirm the invalidation · esc to cancel") + "\n")
+	}
+	return clipLines(strings.Split(strings.TrimRight(b.String(), "\n"), "\n"), m.width, height)
+}
+
+// formatMemRecord renders one record row (metadata, never raw payloads).
+func formatMemRecord(r MemoryRecordView) string {
+	row := fmt.Sprintf("%s [%s]", r.ID, r.Kind)
+	if r.Subject != "" {
+		row += " " + r.Subject
+	}
+	if r.Field != "" {
+		row += " field=" + r.Field
+	}
+	row += " " + r.Status
+	if r.Stale {
+		row += " STALE"
+	}
+	return row
 }
 
 // renderList renders the recent-runs list.
@@ -765,7 +901,7 @@ func (m Model) renderKeyLine() string {
 	var hints []string
 	switch m.screen {
 	case screenList:
-		hints = []string{"j/k or ↑/↓ select", "enter detail", "n new run", "r resume", "q quit"}
+		hints = []string{"j/k or ↑/↓ select", "enter detail", "n new run", "r resume", "m memory", "q quit"}
 	case screenNew:
 		hints = []string{"tab/↑/↓ fields", "←/→ options", "enter next/start", "esc back"}
 	case screenRun:
@@ -782,6 +918,18 @@ func (m Model) renderKeyLine() string {
 			hints = []string{"y confirm", "n/esc dismiss"}
 		default: // pubReview / pubDone
 			hints = []string{"a approve & publish", "r resume", "j/k plan", "q quit", "esc back"}
+		}
+	case screenMemory:
+		switch {
+		case m.memReasoning:
+			hints = []string{"type reason", "enter confirm", "esc cancel"}
+		case m.memTyping:
+			hints = []string{"type query", "enter search", "esc cancel"}
+		default:
+			hints = []string{"h/l section", "j/k select", "/ search", "r reload", "i invalidate", "f forget", "esc back"}
+			if m.memSection == memSuggestions {
+				hints = []string{"h/l section", "j/k suggestion", "a accept", "x reject", "d defer", "esc back"}
+			}
 		}
 	}
 	if len(hints) == 0 {
@@ -803,6 +951,7 @@ func (m Model) renderHelp() string {
 		"  enter        run detail / live view",
 		"  n            new run",
 		"  r            resume the selected run",
+		"  m            open the memory & feedback screen",
 		"",
 		"New run",
 		"  tab, ↑/↓     move between fields",
@@ -829,6 +978,16 @@ func (m Model) renderHelp() string {
 		"  v            toggle verbose (full preview / receipt text)",
 		"  esc          back to the run view",
 		"  q / ctrl+c   quit the app (asks first while publishing)",
+		"",
+		"Memory & feedback (v0.7)",
+		"  h/l, tabs    switch section (stats/entity/stale/corrections/patterns/suggestions)",
+		"  j/k, ↑/↓     select a record or suggestion",
+		"  /            search records / look up an entity",
+		"  a / x / d    accept / reject / defer the selected suggestion (asks first)",
+		"  i            invalidate the selected record (type a reason, then confirm)",
+		"  f            forget the selected record (irreversible; always asks first)",
+		"  r            reload the current section",
+		"  esc          back to the run list",
 	}
 	return strings.Join(lines, "\n")
 }
