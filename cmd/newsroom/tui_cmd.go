@@ -516,7 +516,16 @@ func doTui(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	program := tea.NewProgram(&teaAdapter{m: tui.NewWithPublication(app, app)}, tea.WithAltScreen(), tea.WithContext(cmd.Context()))
+	// The memory & feedback screen (v0.7) is optional: a memory store that
+	// cannot be opened degrades the TUI (no "m" entry point), never fails it.
+	var mem tui.MemoryService
+	if memApp, err := newTuiMemoryApp(cmd); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: memory screen unavailable: %v\n", err)
+	} else {
+		mem = memApp
+		defer func() { _ = memApp.Close() }()
+	}
+	program := tea.NewProgram(&teaAdapter{m: tui.NewWithMemory(app, app, mem)}, tea.WithAltScreen(), tea.WithContext(cmd.Context()))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("tui: %w", err)
 	}
