@@ -1,7 +1,7 @@
 # Local Newsroom Structured Research Dataset Contracts (v0.8)
 
 Version: v0.8 (Structured research dataset domain contract, issue #155)
-Status: Implemented in `internal/contracts` (`dataset.go`); extraction and validation engines are future work
+Status: Implemented in `internal/contracts` (`dataset.go`); extraction in `internal/datasetextract` (issue #157); the validation engine is future work
 Updated: 2026-12-10
 
 This document defines the v0.8 structured research dataset contracts: a generic, versioned, provenance-aware representation for **collections that research produces before writing** — rosters, schedules, transaction lists, precedent collections, and any other completeness-sensitive dataset. A prose dossier alone is not sufficient for those workflows; the dataset is the artifact that sits between research and writing.
@@ -66,12 +66,21 @@ The shape of a completeness report: `stable_id`, `dataset_id`, `schema_id`, `val
 
 ## Stable IDs
 
-`DeriveDatasetID` and `DeriveSchemaID` derive deterministic, content-addressed identifiers (`dataset-<16 hex>`, `schema-<16 hex>`) by hashing the canonical JSON form of the object — map ordering cannot perturb them, and identical content always yields the same ID.
+`DeriveDatasetID` and `DeriveSchemaID` derive deterministic, content-addressed identifiers (`dataset-<16 hex>`, `schema-<16 hex>`) by hashing the canonical JSON form of the object — map ordering cannot perturb them, identical content always yields the same ID, and the derived ID field itself is excluded from the hash so re-derivation is stable.
+
+## Research-to-dataset extraction (issue #157)
+
+[`internal/datasetextract`](../internal/datasetextract/) turns researched evidence (claims with source IDs) plus a declared `DatasetSchema` into a validated `Dataset`:
+
+- schema-constrained LLM call whose output shape is exactly the contract's value states and typed payloads;
+- **fail-safe parsing**: unknown states, type mismatches, empty present values, undeclared field keys and dangling provenance references are refusals, never coerctions;
+- **explicit gaps**: fields the model omitted are materialized as `unknown`, so the completeness engine sees an explicit gap;
+- **provenance floor**: every populated value must cite evidence that exists in the input, and row-level source/claim IDs are the union of the field-level ones;
+- **audit**: the raw model response is preserved on success (`Result.RawResponse`) and on refusal (`ExtractError.Raw`).
 
 ## What is deliberately NOT here
 
 - **No domain concepts.** No league, position, roster or sport vocabulary; fields are named keys, entities are kind/name pairs.
-- **No extraction.** Producing datasets from research is future engine work.
 - **No validation engine.** The result shape is fixed; computing findings is future work (the v0.8 recipe dataset declarations in issue #156 build on this contract).
 
 Related documents:
