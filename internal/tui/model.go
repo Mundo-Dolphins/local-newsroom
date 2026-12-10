@@ -18,8 +18,9 @@ const (
 	screenList screen = iota
 	screenNew
 	screenRun
-	screenPublish // the controlled-publication review screen (v0.6)
-	screenMemory  // the memory & feedback screen (v0.7)
+	screenPublish    // the controlled-publication review screen (v0.6)
+	screenMemory     // the memory & feedback screen (v0.7)
+	screenStructured // the structured data & recipe intelligence screen (v0.8)
 )
 
 // confirmKind classifies a pending confirmation.
@@ -39,6 +40,9 @@ const (
 	confirmInvalidate // invalidate the selected record (reason given)
 	confirmForget     // physically delete the selected record (irreversible)
 	confirmSuggestion // accept / reject / defer the selected suggestion
+	// v0.8: starting a run from a recommendation is always confirmed —
+	// recommendations are advisory, never auto-executed.
+	confirmRunRecipe
 )
 
 // confirm is a modal yes/no prompt layered over the current screen.
@@ -287,6 +291,26 @@ type Model struct {
 	memTyping      bool  // the query line owns every key
 	memReasoning   bool  // the invalidation reason line owns every key
 
+	// Structured state (screenStructured). v08Svc is nil when the
+	// application does not offer the v0.8 screen (the run list then offers
+	// no entry point).
+	v08Svc        StructuredService
+	v08Section    v08Section
+	v08Datasets   []DatasetView
+	v08Page       DatasetPageView
+	v08PageNum    int
+	v08Findings   []CompletenessFindingView
+	v08Evals      []EvalReportView
+	v08Recs       []RecommendationView
+	v08Workflows  []WorkflowRunView
+	v08Comparison ComparisonView
+	v08Analytics  AnalyticsView
+	v08Sel        int
+	v08PageCount  int
+	v08Prov       bool  // provenance rendered on demand (dataset rows)
+	v08Typing     bool  // the filter/topic line owns every key
+	v08Query      entry // dataset filter / recommendation topic line
+
 	// confirm is a modal prompt layered over the current screen.
 	confirm *confirm
 }
@@ -341,6 +365,15 @@ func NewWithPublication(svc Service, pub PublicationService) Model {
 func NewWithMemory(svc Service, pub PublicationService, mem MemoryService) Model {
 	m := NewWithPublication(svc, pub)
 	m.memSvc = mem
+	return m
+}
+
+// NewWithStructured additionally binds the structured data & recipe
+// intelligence surface (v0.8). v08 is nil when the application does not
+// offer the screen (the run list then offers no entry point).
+func NewWithStructured(svc Service, pub PublicationService, mem MemoryService, v08 StructuredService) Model {
+	m := NewWithMemory(svc, pub, mem)
+	m.v08Svc = v08
 	return m
 }
 
@@ -568,6 +601,56 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case v08LoadedMsg:
+		if m.screen != screenStructured || msg.section != m.v08Section {
+			return m, nil // stale load (the screen or section changed)
+		}
+		m.err = ""
+		if msg.err != nil {
+			m.err = "loading v0.8 data: " + msg.err.Error()
+			return m, nil
+		}
+		// Each load carries only its own section's data; other sections
+		// keep their last values (the findings section, for example,
+		// renders against the dataset list).
+		if msg.section == v08DatasetsSection {
+			m.v08Datasets = msg.datasets
+			m.v08Page = msg.page
+			m.v08PageCount = msg.page.PageCount
+		}
+		if msg.section == v08FindingsSection {
+			m.v08Findings = msg.findings
+		}
+		if msg.section == v08EvalsSection {
+			m.v08Evals = msg.evals
+		}
+		if msg.section == v08RecsSection {
+			m.v08Recs = msg.recs
+		}
+		if msg.section == v08WorkflowsSection {
+			m.v08Workflows = msg.workflows
+		}
+		if msg.section == v08TrendsSection {
+			m.v08Comparison = msg.comparison
+		}
+		if msg.section == v08AnalyticsSection {
+			m.v08Analytics = msg.analytics
+		}
+		if m.v08Sel >= m.v08Items() {
+			m.v08Sel = max(0, m.v08Items()-1)
+		}
+		return m, nil
+
+	case v08ActionMsg:
+		m.confirm = nil
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			return m, nil
+		}
+		m.status = msg.note
+		m.screen = screenList
+		return m, m.refreshList()
+
 	case memActionMsg:
 		m.confirm = nil
 		if msg.err != nil {
@@ -705,6 +788,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m.handlePublishKey(msg)
 	case screenMemory:
 		return m.handleMemoryKey(msg)
+	case screenStructured:
+		return m.handleStructuredKey(msg)
 	}
 	return m, nil
 }
@@ -752,6 +837,9 @@ func (m Model) handleConfirmKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case confirmSuggestion:
 			m.status = "recording decision…"
 			return m, m.memDecisionCmd(c.id, c.decision)
+		case confirmRunRecipe:
+			m.status = "starting the recommended recipe run…"
+			return m, m.v08RunRecipeCmd(c.id)
 		}
 	case "n", "N", "esc":
 		if c.kind == confirmQuitRunning {
@@ -829,6 +917,12 @@ func (m Model) handleListKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.gotoMemory()
+	case "d":
+		if m.v08Svc == nil {
+			m.status = "the v0.8 data screen is not available in this workspace"
+			return m, nil
+		}
+		return m.gotoStructured()
 	}
 	return m, nil
 }

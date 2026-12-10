@@ -101,6 +101,8 @@ func (m Model) renderBody(height int) string {
 		return m.renderPublish(height)
 	case screenMemory:
 		return m.renderMemory(height)
+	case screenStructured:
+		return m.renderStructured(height)
 	default:
 		return m.renderList(height)
 	}
@@ -919,6 +921,19 @@ func (m Model) renderKeyLine() string {
 		default: // pubReview / pubDone
 			hints = []string{"a approve & publish", "r resume", "j/k plan", "q quit", "esc back"}
 		}
+	case screenStructured:
+		switch {
+		case m.v08Typing:
+			hints = []string{"type filter/topic", "enter apply", "esc cancel"}
+		default:
+			hints = []string{"h/l section", "j/k select", "r reload", "esc back"}
+			if m.v08Section == v08DatasetsSection {
+				hints = []string{"h/l section", "j/k dataset", "[/] page", "/ filter", "p provenance", "r reload", "esc back"}
+			}
+			if m.v08Section == v08RecsSection {
+				hints = []string{"h/l section", "/ topic", "j/k candidate", "enter run (asks first)", "esc back"}
+			}
+		}
 	case screenMemory:
 		switch {
 		case m.memReasoning:
@@ -952,6 +967,7 @@ func (m Model) renderHelp() string {
 		"  n            new run",
 		"  r            resume the selected run",
 		"  m            open the memory & feedback screen",
+		"  d            open the structured data & recipe screen (v0.8)",
 		"",
 		"New run",
 		"  tab, ↑/↓     move between fields",
@@ -986,6 +1002,17 @@ func (m Model) renderHelp() string {
 		"  a / x / d    accept / reject / defer the selected suggestion (asks first)",
 		"  i            invalidate the selected record (type a reason, then confirm)",
 		"  f            forget the selected record (irreversible; always asks first)",
+		"  r            reload the current section",
+		"  esc          back to the run list",
+		"",
+		"Structured data & recipes (v0.8)",
+		"  d            open the v0.8 screen (datasets/evaluations/recommendations/…)",
+		"  h/l, tabs    switch section (datasets/findings/evaluations/recommend/workflows/trends/analytics)",
+		"  j/k, ↑/↓     select a row",
+		"  [ / ]        paginate dataset rows (large datasets never render in full)",
+		"  /            filter datasets / type the recommendation topic",
+		"  p            toggle row provenance (on demand)",
+		"  enter        run the selected recommended recipe (asks first — advisory)",
 		"  r            reload the current section",
 		"  esc          back to the run list",
 	}
@@ -1193,4 +1220,243 @@ func indentString(s string, indent int) string {
 		lines[i] = strings.Repeat(" ", indent) + l
 	}
 	return strings.Join(lines, "\n")
+}
+
+// renderStructured renders the v0.8 screen: a section bar (datasets /
+// findings / evaluations / recommend / workflows / trends / analytics),
+// the selected section's rows, and — when armed — the filter/topic input
+// line. Presentation only: every row comes from a StructuredService DTO.
+func (m Model) renderStructured(height int) string {
+	if m.v08Svc == nil {
+		return lipgloss.Place(m.width, height, lipgloss.Center, lipgloss.Center, "The v0.8 data screen is not available in this workspace.")
+	}
+	var b strings.Builder
+
+	// Section bar with the active section highlighted.
+	var bar []string
+	for i, name := range v08SectionNames {
+		if v08Section(i) == m.v08Section {
+			bar = append(bar, stFocus.Render("["+name+"]"))
+		} else {
+			bar = append(bar, stDim.Render(name))
+		}
+	}
+	b.WriteString(stHead.Render("v0.8 structured data") + "  " + strings.Join(bar, " ") + "\n\n")
+
+	switch m.v08Section {
+	case v08DatasetsSection:
+		m.renderStructuredDatasets(&b)
+	case v08FindingsSection:
+		m.renderStructuredFindings(&b)
+	case v08EvalsSection:
+		m.renderStructuredEvals(&b)
+	case v08RecsSection:
+		m.renderStructuredRecs(&b)
+	case v08WorkflowsSection:
+		m.renderStructuredWorkflows(&b)
+	case v08TrendsSection:
+		m.renderStructuredTrends(&b)
+	case v08AnalyticsSection:
+		m.renderStructuredAnalytics(&b)
+	}
+
+	if m.v08Typing {
+		label := "filter"
+		if m.v08Section == v08RecsSection {
+			label = "topic"
+		}
+		b.WriteString("\n" + label + "> " + m.v08Query.buf + "▏")
+	}
+	return b.String()
+}
+
+func (m Model) renderStructuredDatasets(b *strings.Builder) {
+	list := m.v08FilteredDatasets()
+	if len(list) == 0 {
+		b.WriteString(stDim.Render("  no persisted datasets — run a recipe with datasets, or press / to filter"))
+		return
+	}
+	for i, d := range list {
+		mark := "  "
+		if i == m.v08Sel {
+			mark = stFocus.Render("> ")
+		}
+		line := fmt.Sprintf("%s%s  %d rows  %s", mark, d.ID, d.RowCount, d.GeneratedAt)
+		if d.Title != "" {
+			line += "  " + stDim.Render(truncate(d.Title, 30))
+		}
+		if i == m.v08Sel {
+			b.WriteString(stFocus.Render(line) + "\n")
+		} else {
+			b.WriteString(line + "\n")
+		}
+	}
+	// The selected dataset's current page renders under the list.
+	b.WriteString("\n")
+	m.renderStructuredPage(b)
+}
+
+func (m Model) renderStructuredPage(b *strings.Builder) {
+	b.WriteString(stDim.Render(fmt.Sprintf("  rows %d/%d  (page %d of %d)", 1, len(m.v08Page.Rows), m.v08Page.Page, max(1, m.v08PageCount))) + "\n")
+	for _, row := range m.v08Page.Rows {
+		b.WriteString("  " + stHead.Render(row.RowID) + "\n")
+		for _, f := range row.Values {
+			line := fmt.Sprintf("    %s: %s", f.Field, f.Value)
+			if f.State != "" && f.State != "present" {
+				line += stDim.Render(" (" + f.State + ")")
+			}
+			b.WriteString(line + "\n")
+			if m.v08Prov && len(f.SourceIDs) > 0 {
+				b.WriteString(stDim.Render("      provenance: "+strings.Join(f.SourceIDs, ", ")) + "\n")
+			}
+		}
+		if m.v08Prov && len(row.SourceIDs) > 0 {
+			b.WriteString(stDim.Render("      row sources: "+strings.Join(row.SourceIDs, ", ")) + "\n")
+		}
+	}
+}
+
+func (m Model) renderStructuredFindings(b *strings.Builder) {
+	ds := m.v08SelectedDataset()
+	if ds.ID == "" {
+		b.WriteString(stDim.Render("  select a dataset first (datasets section)"))
+		return
+	}
+	b.WriteString(stDim.Render("  completeness findings for "+ds.ID) + "\n")
+	if len(m.v08Findings) == 0 {
+		b.WriteString(stDim.Render("  no persisted validation findings for this dataset"))
+		return
+	}
+	for i, f := range m.v08Findings {
+		mark := "  "
+		if i == m.v08Sel {
+			mark = stFocus.Render("> ")
+		}
+		line := fmt.Sprintf("%s[%s] %s", mark, f.Severity, f.Code)
+		if f.RowID != "" {
+			line += "  row " + f.RowID
+		}
+		if f.FieldKey != "" {
+			line += "  field " + f.FieldKey
+		}
+		line += "  " + stDim.Render(truncate(f.Message, 48))
+		if i == m.v08Sel {
+			b.WriteString(stFocus.Render(line) + "\n")
+		} else {
+			b.WriteString(line + "\n")
+		}
+	}
+}
+
+func (m Model) renderStructuredEvals(b *strings.Builder) {
+	if len(m.v08Evals) == 0 {
+		b.WriteString(stDim.Render("  no persisted evaluation reports (newsroom recipes test --output-dir)"))
+		return
+	}
+	for i, e := range m.v08Evals {
+		mark := "  "
+		if i == m.v08Sel {
+			mark = stFocus.Render("> ")
+		}
+		line := fmt.Sprintf("%s%s  %d/%d passed  %d failed  %s", mark, e.ID, e.Passed, e.Total, e.Failed, e.GeneratedAt)
+		if i == m.v08Sel {
+			b.WriteString(stFocus.Render(line) + "\n")
+		} else {
+			b.WriteString(line + "\n")
+		}
+	}
+}
+
+func (m Model) renderStructuredRecs(b *strings.Builder) {
+	topic := strings.TrimSpace(m.v08Query.buf)
+	if topic == "" {
+		b.WriteString(stDim.Render("  advisory — type a topic with / and press enter to rank recipes"))
+		return
+	}
+	b.WriteString(stDim.Render("  advisory ranking for “"+topic+"” — nothing runs without your confirmation") + "\n")
+	for i, r := range m.v08Recs {
+		mark := "  "
+		if i == m.v08Sel {
+			mark = stFocus.Render("> ")
+		}
+		line := fmt.Sprintf("%s%s  %.0f%%", mark, r.RecipeID, r.Confidence*100)
+		if r.Title != "" {
+			line += "  " + stDim.Render(truncate(r.Title, 30))
+		}
+		if i == m.v08Sel {
+			b.WriteString(stFocus.Render(line) + "\n")
+			for _, reason := range r.Reasons {
+				b.WriteString(stDim.Render("      "+truncate(reason, 60)) + "\n")
+			}
+		} else {
+			b.WriteString(line + "\n")
+		}
+	}
+}
+
+func (m Model) renderStructuredWorkflows(b *strings.Builder) {
+	if len(m.v08Workflows) == 0 {
+		b.WriteString(stDim.Render("  no persisted workflow state (multi-recipe runs persist under their state dir)"))
+		return
+	}
+	for i, w := range m.v08Workflows {
+		mark := "  "
+		if i == m.v08Sel {
+			mark = stFocus.Render("> ")
+		}
+		line := fmt.Sprintf("%s%s  %s  %s", mark, w.WorkflowID, w.Overall, w.Updated)
+		if i == m.v08Sel {
+			b.WriteString(stFocus.Render(line) + "\n")
+			for _, step := range w.Steps {
+				stepLine := fmt.Sprintf("      %s: %s", step.ID, step.Status)
+				if step.Attempt > 1 {
+					stepLine += fmt.Sprintf(" (attempt %d)", step.Attempt)
+				}
+				if step.Error != "" {
+					stepLine += "  " + stErr.Render(truncate(step.Error, 40))
+				}
+				b.WriteString(stepLine + "\n")
+			}
+		} else {
+			b.WriteString(line + "\n")
+		}
+	}
+}
+
+func (m Model) renderStructuredTrends(b *strings.Builder) {
+	c := m.v08Comparison
+	if !c.Available {
+		b.WriteString(stDim.Render("  no persisted dataset comparison (dataset-diff artifacts)"))
+		return
+	}
+	b.WriteString(stDim.Render("  "+c.DiffID+"  key: "+strings.Join(c.KeyFields, ", ")) + "\n")
+	fmt.Fprintf(b, "  +%d added   -%d removed   ~%d changed   =%d unchanged\n", c.Added, c.Removed, c.Changed, c.Unchanged)
+	for i, row := range c.Rows {
+		mark := "  "
+		if i == m.v08Sel {
+			mark = stFocus.Render("> ")
+		}
+		line := fmt.Sprintf("%s%-8s %s", mark, row.Kind, row.Key)
+		if i == m.v08Sel {
+			b.WriteString(stFocus.Render(line) + "\n")
+		} else {
+			b.WriteString(line + "\n")
+		}
+	}
+	b.WriteString(stDim.Render("  descriptive only — the comparison never infers causality") + "\n")
+}
+
+func (m Model) renderStructuredAnalytics(b *strings.Builder) {
+	a := m.v08Analytics
+	fmt.Fprintf(b, "  runs: %d   success %.0f%%   failure %.0f%%\n", a.RunsTotal, a.SuccessRate*100, a.FailureRate*100)
+	fmt.Fprintf(b, "  final-check failures %.0f%%   completeness failures %.0f%%\n", a.FinalCheckFailureRate*100, a.CompletenessFailureRate*100)
+	fmt.Fprintf(b, "  sources/run %.1f   usefulness %.0f%%   follow-ups %.1f\n", a.AvgSourcesPerRun, a.SourceUsefulness*100, a.AvgFollowUpAttempts)
+	fmt.Fprintf(b, "  evaluation pass rate %.0f%%\n", a.EvalPassRate*100)
+	if len(a.MostCorrected) > 0 {
+		b.WriteString(stDim.Render("  most corrected recipes:") + "\n")
+		for _, mc := range a.MostCorrected {
+			fmt.Fprintf(b, "    %s: %d\n", mc.RecipeID, mc.Count)
+		}
+	}
+	b.WriteString(stDim.Render("  local data only — no telemetry") + "\n")
 }
