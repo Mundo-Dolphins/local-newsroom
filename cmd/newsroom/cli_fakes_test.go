@@ -139,6 +139,9 @@ func resetFlags(t *testing.T, cmds ...*cobra.Command) {
 // the PREVIOUS test's — already cancelled — context, and a long-running
 // command like serve would shut down the instant it started.
 func resetCommandContexts(c *cobra.Command) {
+	//nolint:staticcheck // SA1012: clearing the cache is the whole point — a
+	// non-nil placeholder would stop cobra from propagating the next
+	// ExecuteContext's context to this command and its children.
 	c.SetContext(nil)
 	for _, sub := range c.Commands() {
 		resetCommandContexts(sub)
