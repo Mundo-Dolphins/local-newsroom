@@ -600,3 +600,17 @@ func TestRunThreadFormat(t *testing.T) {
 		t.Error("article output must not exist for a thread run")
 	}
 }
+
+// loadManifestByID reads the persisted manifest of the run with the given ID.
+func (h *runHarness) loadManifestByID(t *testing.T, id string) *run.Manifest {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(h.workspace, "runs", id, "manifest.json"))
+	if err != nil {
+		t.Fatalf("reading manifest of %s: %v", id, err)
+	}
+	m, err := run.UnmarshalManifest(data)
+	if err != nil {
+		t.Fatalf("unmarshaling manifest of %s: %v", id, err)
+	}
+	return m
+}

@@ -28,6 +28,11 @@ const RunCycleGrace = 20 * time.Second
 // runCycleGrace is the unexported alias used inside the package.
 const runCycleGrace = RunCycleGrace
 
+// runClaimGrace bounds how long StartNewRun waits for the run cycle to claim
+// and persist the manifest. Claiming is a local directory and file write, so
+// this only ever trips on a filesystem that has stopped working.
+const runClaimGrace = 30 * time.Second
+
 // App is the Service implementation for the newsroom application: it wires
 // the front end to the real run, workspace, orchestrator, resume, and
 // configuration services. All pipeline logic lives behind the methods; front
@@ -335,7 +340,10 @@ func (a *App) RunDetail(_ context.Context, id string) (RunDetail, error) {
 	return a.manifestToDetail(m)
 }
 
-// StartNewRun implements Service.
+// StartNewRun implements Service. It claims the run (creating its workspace
+// directory and persisting the manifest) and only then returns the ID, so a
+// caller that follows the ID immediately — a web client polling the run, say
+// — always finds it. Execution of the stages continues in the background.
 func (a *App) StartNewRun(ctx context.Context, intent NewRunIntent) (string, error) {
 	ws, err := a.workspace()
 	if err != nil {
@@ -344,7 +352,7 @@ func (a *App) StartNewRun(ctx context.Context, intent NewRunIntent) (string, err
 	ri := Intent{
 		Topic:            strings.TrimSpace(intent.Topic),
 		ProfileSpec:      intent.Profile,
-		Format:           intent.Format,
+		Format:           strings.TrimSpace(intent.Format),
 		SourceMode:       sourceModeFromString(intent.SourceMode),
 		URLs:             intent.URLs,
 		FollowUp:         intent.FollowUp,
@@ -357,14 +365,39 @@ func (a *App) StartNewRun(ctx context.Context, intent NewRunIntent) (string, err
 	if err != nil {
 		return "", err
 	}
+
+	// The claim happens inside the cycle, after the single-in-flight check, so
+	// a session that is already busy leaves no half-claimed run behind. The
+	// cycle signals once the manifest is on disk and StartNewRun waits for
+	// it: that is the difference between "the run exists" and "the run exists
+	// and can be read", and the API contract promises the second.
+	claimed := make(chan error, 1)
 	if err := a.beginCycle(ctx, plan, func() (string, bool, error) {
-		res, runErr := plan.Orch.Run(a.runCtx, plan.Manifest, false)
+		if _, err := plan.Store.CreateRun(plan.Manifest); err != nil {
+			claimed <- err
+			return "", false, err
+		}
+		close(claimed)
+		// The manifest is claimed, so the run starts through the runner's
+		// "claimed but never started" path: it reuses the claimed directory
+		// and starts the pending manifest like a fresh run.
+		res, runErr := plan.Orch.Run(a.runCtx, plan.Manifest, true)
 		if res == nil || res.Manifest == nil {
 			return "", false, runErr
 		}
 		return string(res.Manifest.ID), res.Status == run.RunStatusSucceeded, runErr
 	}); err != nil {
 		return "", err
+	}
+	select {
+	case err := <-claimed:
+		if err != nil {
+			return "", err
+		}
+	case <-time.After(runClaimGrace):
+		return "", fmt.Errorf("run %s was claimed but not persisted within %s", plan.Manifest.ID, runClaimGrace)
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 	return string(plan.Manifest.ID), nil
 }
@@ -453,7 +486,7 @@ func (a *App) StartCycle(ctx context.Context, id string, work func() (string, bo
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.runningID != "" {
-		return fmt.Errorf("a run is already in progress (%s): wait for it to finish or cancel it first", a.runningID)
+		return &InFlightError{RunID: a.runningID}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	a.runCtx = runCtx
@@ -501,6 +534,21 @@ func (a *App) attachReviewBundle(id run.RunID) {
 		return
 	}
 	_, _ = review.Save(a.store, b)
+}
+
+// InFlightError reports that the session already owns a run cycle.
+//
+// An app session keeps exactly one run in flight — the same guarantee the TUI
+// gives — so a second start is refused. The error carries the ID of the run
+// that is already executing, which is what a front end needs to point the
+// operator at it (the HTTP read/lifecycle API returns it as a 409).
+type InFlightError struct {
+	// RunID is the run currently executing in this session.
+	RunID string
+}
+
+func (e *InFlightError) Error() string {
+	return fmt.Sprintf("a run is already in progress (%s): wait for it to finish or cancel it first", e.RunID)
 }
 
 // Cancel implements Service.
