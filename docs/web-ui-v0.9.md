@@ -130,7 +130,7 @@ refreshing it, sharing it or opening it in a new tab all work.
 | Route | View | Notes |
 | --- | --- | --- |
 | `/` | redirect → `/runs/new` | `replaceState`: the back button skips it |
-| `/runs/new` | new run | accepts `?recipe=<id>&profile=<spec>`; the form is issued in #177 |
+| `/runs/new` | new run | accepts `?recipe=<id>&profile=<spec>`; the form is built from the recipe's input schema (§6) |
 | `/runs` | runs list | polls `/api/v1/runs` and follows the in-flight run over SSE |
 | `/runs/:id` | run detail | stages, logs, metrics, resume/retry/cancel |
 | `/runs/:id/review` | review | the review and publish flow lands in #179 |
@@ -155,7 +155,60 @@ Adding a view is one line in `internal/webui/web/routes.js`: the server
 already serves the shell for any non-API path, so a new route is a deep link
 the moment it is declared.
 
-## 6. Live progress
+## 6. The recipe-driven new-run form
+
+The new-run page has **no list of inputs in the JavaScript**. Every control is
+derived from `GET /api/v1/recipes/{id}`, so a recipe that adds an input renders
+a control for it with no change to the app, and a recipe added by an author
+layer appears in the picker the moment the server lists it.
+
+`internal/webui/web/core/form.js` is the whole mapping, and it is deliberately
+**DOM-free** so it can be tested in Node:
+
+| The schema says | The form renders |
+| --- | --- |
+| `choices` present | a `<select>` with exactly those choices (an enum wins over the type) |
+| `type: date` | `<input type="date">` |
+| `type: week` | `<input type="number" step="1">` bounded by `min`/`max` (1–17 when unset) |
+| `type: int` | `<input type="number" step="1">` bounded by `min`/`max` |
+| `type: url` | `<input type="url">` |
+| `type: string`, `max > 256`, or a name ending in `_urls` | a `<textarea>` (`*_urls` takes one URL per line, and also accepts the space- and comma-separated forms the recipes document) |
+| anything else | `<input type="text">` |
+
+`description` becomes the field's help text, `required` is announced with
+`aria-required` (never with the native `required` attribute: the browser's own
+opinion about dates and URLs would block the submit before the server got a
+word), and the declared bounds are written as content attributes so what the
+browser enforces and what a test can assert are the same thing.
+
+**The server is the verdict.** The client re-implements no rule:
+
+- While the operator types, `localHint()` shows an *early hint* built from the
+  schema (a number out of range, a non-URL, a date that is not `YYYY-MM-DD`, a
+  length over the bound, a pattern that does not match, a malformed URL list).
+  It never blocks a submit.
+- On submit the form calls `POST /api/v1/recipes/{id}/validate` and renders the
+  errors it gets back, per field, mapping them by `name`. Only fields the
+  operator has touched turn red, so a fresh form is not covered in errors.
+- Only values that **differ from the recipe's default** are sent as
+  `recipe_inputs`, so a run records what the recipe says rather than a frozen
+  snapshot of the form.
+
+Two facts about the recipe change the form before a run starts, both read from
+the schema rather than hard-coded:
+
+- `format_locked` disables the format picker and says the recipe fixes it.
+- `explicit_urls: "forbidden"` disables the explicit-URL field and explains the
+  source policy, instead of failing when the run starts.
+
+The recipe picker is grouped by the output format each recipe presets, and a
+`?recipe=` in the address bar wins over a stale draft — a shared link means
+what the sharer meant. Changing the recipe rewrites the query with
+`router.setQuery()` (`replaceState`), so the URL stays shareable without a
+re-render or an entry per keystroke. An unlisted preselection stays visible as
+`<id> (not listed)` rather than being silently dropped.
+
+## 7. Live progress
 
 One `EventSource` per run, shared by every view that wants it
 (`core/live.js` + a refcounted registry). The connection opens on the first
@@ -170,7 +223,7 @@ subscriber and closes with the last.
   re-read the API, which stays the single source of truth. A dropped stream
   degrades to a poll, not to a stale screen.
 
-## 7. Storage
+## 8. Storage
 
 Three lifetimes, and the workspace is never one of them:
 
@@ -185,7 +238,7 @@ secrets live in the browser: a stale or cleared storage must not be able to
 mislead an operator, and a blocked storage (Safari private mode) must not break
 the app — every read and write is guarded.
 
-## 8. Accessibility and appearance
+## 9. Accessibility and appearance
 
 - Skip link, one `<h1>`, focus moved to the view on navigation, `<main>`
   focusable so the move is announced.
@@ -196,22 +249,22 @@ the app — every read and write is guarded.
   `prefers-color-scheme` by default, `prefers-reduced-motion` honoured.
 - The layout collapses to one column below 40rem.
 
-## 9. Tests
+## 10. Tests
 
 | Layer | Where | What |
 | --- | --- | --- |
 | Go, embedding and serving | `internal/webui/webui_test.go` | hashing, reference rewriting, the shell for every route, immutable assets, real 404s, method handling, no external origin |
 | Go, end to end | `cmd/newsroom/serve_webui_test.go` | the real `serve` command over HTTP: deep links, refresh, asset caching, the token gate |
-| JavaScript | `internal/webui/webtest/*.test.js` (`make webtest`) | router matching and history, SSE backoff and refcounting, storage guards, the API error envelope, the route table |
+| Go, the form schema | `internal/app/readapi_test.go` | the recipe detail the form is built from, including the source policy stance |
+| JavaScript | `internal/webui/webtest/*.test.js` (`make webtest`) | router matching and history, SSE backoff and refcounting, storage guards, the API error envelope, the route table, and one component test per input type (`form.test.js`) |
 
-## 10. What is still ahead
+## 11. What is still ahead
 
-The shell, the router, the live layer and the read views are done. The write
-side lands in the remaining epic issues:
+The shell, the router, the live layer, the read views and the new-run form are
+done. The rest of the write side lands in the remaining epic issues:
 
 | Issue | Adds |
 | --- | --- |
-| #177 | the recipe-driven run form (the route and draft plumbing exist) |
 | #178 | the runs list and detail views fully wired to artifacts |
 | #179 | review and publish (Hugo, Git, Bluesky) |
 | #180 | security hardening (origin checks, rate limits, CSP) |

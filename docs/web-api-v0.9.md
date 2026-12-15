@@ -168,6 +168,7 @@ with every constraint.
   "description": "Weekly roundup.",
   "output_format": "thread",
   "format_locked": true,
+  "explicit_urls": "optional",
   "default_format": "article",
   "author": "ana",
   "layers": ["common/recipes/week-recap.yaml", "authors/ana/recipes/week-recap.yaml"],
@@ -200,6 +201,11 @@ Input fields:
 
 `format_locked` tells the form whether the recipe fixes the output format
 (`output_format` set) or the run falls back to `default_format`.
+
+`explicit_urls` carries the recipe's source-policy stance — `required`,
+`optional` or `forbidden` — and is **omitted** when the recipe declares no
+source policy. A form reads it to disable the explicit-URL field (and say why)
+before a run starts, instead of letting the run fail with it.
 
 Recipe identifiers must match `^[a-z0-9][a-z0-9._-]{0,63}$`; anything else is
 a 400 and never reaches the recipes tree.
@@ -426,7 +432,6 @@ absent here:
 
 | Issue | Adds |
 | --- | --- |
-| #177 | the recipe-driven run form |
 | #178 | runs list, run detail and artifact viewers |
 | #179 | review and publish (Hugo, Git, Bluesky) |
 | #180 | security hardening (origin checks, rate limits, CSP) |

@@ -49,6 +49,8 @@ function renderView(location) {
     query: location.query,
     pathname: location.pathname,
     navigate: (url, options) => router.navigate(url, options),
+    /** Refine the current URL (a form's query) without re-rendering. */
+    setQuery: (url) => router.setQuery(url),
     /** Set the document title, so the back button reads like a page. */
     setTitle(title) {
       document.title = title ? `${title} · Local Newsroom` : "Local Newsroom";

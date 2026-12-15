@@ -59,6 +59,12 @@ type RecipeDetail struct {
 
 	// Inputs is the ordered input schema the form renders.
 	Inputs []RecipeInputOption `json:"inputs"`
+
+	// ExplicitURLs is the recipe's source-policy stance on user-supplied URLs:
+	// "required", "optional", "forbidden" ("" when the recipe declares no
+	// source policy). The engine only enforces "forbidden", so this is what a
+	// run form needs to disable or explain its URL field (issue #177).
+	ExplicitURLs string `json:"explicit_urls,omitempty"`
 }
 
 // RecipeFieldError is one input validation failure, keyed by the offending
@@ -224,6 +230,9 @@ func RecipeDetailOf(resolved *recipes.Resolved, defaultFormat string) RecipeDeta
 		TopicTemplate:   title,
 		TopicDerivation: "The topic is the recipe title plus every resolved input as name=value, sorted by input name.",
 		Inputs:          recipeInputOptions(r.Inputs),
+	}
+	if r.Source != nil {
+		detail.ExplicitURLs = r.Source.ExplicitURLs
 	}
 	if detail.Inputs == nil {
 		detail.Inputs = []RecipeInputOption{}

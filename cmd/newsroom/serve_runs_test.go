@@ -674,3 +674,62 @@ func containsName(names []string, n string) bool {
 	}
 	return false
 }
+
+// TestServeRunLifecycleStartsWithRecipeInputs covers the request shape the
+// web UI's new-run form sends (issue #177): a recipe plus the inputs the
+// operator typed, and nothing the recipe's defaults already say.
+func TestServeRunLifecycleStartsWithRecipeInputs(t *testing.T) {
+	h := newRunHarness(t, "pass")
+	h.setThreadResponses()
+
+	cfgPath, _ := serveAPIFixture(t)
+	setHermeticEnv(t)
+	llm := httptest.NewServer(h.llmSrv.Config.Handler)
+	t.Cleanup(llm.Close)
+	t.Setenv("OMLX_BASE_URL", llm.URL)
+	t.Setenv("OMLX_MODEL", "test-model")
+	t.Setenv("OMLX_API_KEY", "test-key")
+
+	base, _ := startServeWithArgs(t, cfgPath, append(serveTestArgs(t),
+		"--workspace-root", h.workspace, "--workspace", "recipe-runs"))
+
+	// The form sends only what differs from the recipe's defaults, so "beat"
+	// (default dolphins) is omitted and "slug" is supplied.
+	var accepted webapi.RunAccepted
+	res, _ := apiPost(t, base, webapi.APIVersion+"/runs", `{
+		"recipe": "week-recap",
+		"recipe_inputs": {"week": "7", "slug": "week-7"},
+		"format": "thread",
+		"source_mode": "explicit",
+		"urls": ["`+h.articleURLs[0]+`"]
+	}`, &accepted)
+	if res.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /runs with recipe inputs: status = %d, want 202", res.StatusCode)
+	}
+
+	detail := waitForRun(t, base, accepted.ID, "succeeded")
+	if detail.Recipe != "week-recap" {
+		t.Errorf("detail.Recipe = %q, want week-recap", detail.Recipe)
+	}
+	// The recipe derives the topic from its resolved inputs, which is what the
+	// form shows the operator before it starts the run.
+	if !strings.Contains(detail.Topic, "week=7") || !strings.Contains(detail.Topic, "slug=week-7") {
+		t.Errorf("topic = %q, want the recipe to derive it from the inputs", detail.Topic)
+	}
+
+	// Inputs the recipe rejects never start a run: the same resolver that
+	// answers /validate guards the start.
+	var rejected webapi.ErrorResponse
+	res, _ = apiPost(t, base, webapi.APIVersion+"/runs", `{
+		"recipe": "week-recap",
+		"recipe_inputs": {"week": "99", "slug": "week-7"},
+		"source_mode": "explicit",
+		"urls": ["`+h.articleURLs[0]+`"]
+	}`, &rejected)
+	if res.StatusCode == http.StatusAccepted {
+		t.Fatalf("invalid inputs were accepted: %+v", rejected)
+	}
+	if !strings.Contains(rejected.Error.Message, "week") {
+		t.Errorf("rejection = %+v, want it to name the offending input", rejected.Error)
+	}
+}
