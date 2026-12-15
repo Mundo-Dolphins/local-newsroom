@@ -14,6 +14,8 @@ contract, the views and the review/publish flow.
 
 Related documents:
 
+- [`web-ui.md`](web-ui.md) — the **operator guide**: setup, flags, the
+  recipe-driven form, the security model and troubleshooting
 - [`web-api-v0.9.md`](web-api-v0.9.md) — the API the app talks to
 - [`operator-guide-v0.6.md`](operator-guide-v0.6.md) — the CLI surface
 
@@ -52,6 +54,7 @@ Rejected alternatives:
 ## 2. Build process: there isn't one
 
 ```bash
+make serve            # from a checkout: build dist/newsroom, then serve
 go install github.com/Mundo-Dolphins/local-newsroom/cmd/newsroom@latest
 newsroom serve
 ```
@@ -419,7 +422,7 @@ the app — every read and write is guarded.
 | Layer | Where | What |
 | --- | --- | --- |
 | Go, embedding and serving | `internal/webui/webui_test.go` | hashing, reference rewriting, the shell for every route, immutable assets, real 404s, method handling, no external origin |
-| Go, end to end | `cmd/newsroom/serve_webui_test.go` | the real `serve` command over HTTP: deep links, refresh, asset caching, the token gate |
+| Go, end to end | `cmd/newsroom/serve_webui_test.go`, `cmd/newsroom/serve_e2e_v09_test.go` | the real `serve` command over HTTP: deep links, refresh, asset caching, the token gate — and the whole operator path, from the recipe form to a rendered article, offline (§9 of [`web-ui.md`](web-ui.md)) |
 | Go, the form schema | `internal/app/readapi_test.go` | the recipe detail the form is built from, including the source policy stance |
 | Go, review and publication | `internal/webapi/publication_test.go`, `cmd/newsroom/serve_publication_test.go`, `internal/app/review_verdict_test.go` | the verdict the page is built from, the dry-run rehearsal, the explicit confirmation, rejection, the receipts, and a cross-origin approval refused end to end |
 | Go, security | `internal/webapi/security_test.go`, `cmd/newsroom/serve_security_test.go` | the `Host` allowlist and the empty `Host`, the response headers, the body bound (413), the event-stream bound (429), and a walk of the API asserting no response carries a configured credential |
@@ -429,8 +432,10 @@ the app — every read and write is guarded.
 
 The shell, the router, the live layer, the new-run form, the runs list, the run
 detail, the artifact viewers, the review/publish flow and the security policy
-are done. What is left of the epic is documentation:
+are done. Issue #181 closed the epic with the operator guide
+([`web-ui.md`](web-ui.md)), the `make serve` target and the offline end-to-end
+suite:
 
 | Issue | Adds |
 | --- | --- |
-| #181 | documentation, the `make` target and the end-to-end suite |
+| #181 | [`web-ui.md`](web-ui.md), `make serve`, and `TestE2E_v09_WebUIFromRecipeFormToRenderedArticle` — the real `serve` command driven from the recipe form to a rendered article, with no network and no LLM |

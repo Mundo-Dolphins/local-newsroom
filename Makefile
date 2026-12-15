@@ -10,6 +10,7 @@
 #     make security        Run gosec over ./...
 #     make webtest         Run the SPA's Node tests (internal/webui/webtest)
 #     make build           Build the newsroom CLI into dist/
+#     make serve           Build the CLI and start `newsroom serve` (ARGS=... for flags)
 #     make check           Run every quality gate (fmt vet coverage lint security webtest build)
 #     make clean           Remove build and coverage artifacts
 #
@@ -40,7 +41,7 @@ COVERAGE_OUT = $(CURDIR)/coverage.out
 # Supports decimals, e.g. COVER_MIN=82.5. Enforced by `make coverage`.
 COVER_MIN ?= 80
 
-.PHONY: help fmt vet test coverage lint security webtest build check tools gosec-sync clean
+.PHONY: help fmt vet test coverage lint security webtest build serve check tools gosec-sync clean
 .PHONY: $(GOLANGCI_LINT) $(GOSSEC)
 
 # ---- Dependency bootstrap (kept separate from validation targets) ------------
@@ -140,6 +141,15 @@ build:
 	@mkdir -p $(DIST_DIR)
 	@$(GO) build -o $(DIST_DIR)/newsroom ./cmd/newsroom
 
+# ---- Run the server -----------------------------------------------------------
+
+# `make serve` builds the CLI and starts it: the web UI is embedded in the
+# binary, so serving it needs no Node, no web server and no install step.
+# Extra flags go through ARGS, e.g.
+#     make serve ARGS="--workspace main --addr 127.0.0.1:9000"
+serve: build
+	@$(DIST_DIR)/newsroom serve $(ARGS)
+
 # ---- Quality gate ---------------------------------------------------------------
 
 check: fmt vet coverage lint security webtest build
@@ -158,6 +168,7 @@ help:
 	@echo "  security   - Run gosec over all packages"
 	@echo "  webtest    - Run the embedded SPA's Node tests"
 	@echo "  build      - Build the newsroom CLI into dist/"
+	@echo "  serve      - Build the CLI and start 'newsroom serve' (ARGS=... for flags)"
 	@echo "  check      - Run all quality gates (fmt vet coverage lint security webtest build)"
 	@echo "  clean      - Remove build and coverage artifacts"
 

@@ -5,10 +5,10 @@ local LLMs.
 
 ## First usable workflow
 
-From a fresh machine to a reviewed article in eight steps: configure your
+From a fresh machine to a reviewed article in nine steps: configure your
 oMLX endpoint (Mac Studio) and SearXNG endpoint (Raspberry Pi) in one config
 file, set your workspace/archive, create a writing profile, then launch with
-`newsroom run --topic "..."` or the TUI. Every run persists its full record
+`newsroom run --topic "..."`, the TUI or `make serve` (the embedded web UI). Every run persists its full record
 to the workspace, is resumable after failure or interruption
 (`newsroom run --resume <id>`), and finishes with a human review bundle
 (`review.md`).
@@ -17,6 +17,7 @@ Full operator guide: [`docs/first-usable-workflow.md`](docs/first-usable-workflo
 v0.6 site & social publication guide: [`docs/operator-guide-v0.6.md`](docs/operator-guide-v0.6.md)
 v0.7 editorial memory & learning loop guide: [`docs/memory-and-learning-v0.7.md`](docs/memory-and-learning-v0.7.md)
 v0.9 web API & embedded web UI: [`docs/web-api-v0.9.md`](docs/web-api-v0.9.md), [`docs/web-ui-v0.9.md`](docs/web-ui-v0.9.md)
+v0.9 web UI operator guide (setup, flags, security, troubleshooting): [`docs/web-ui.md`](docs/web-ui.md)
 
 ## Configuration
 
@@ -730,6 +731,46 @@ newsroom tui --workspace myproject
 
 Full reference: [`docs/tui-v0.5.md`](docs/tui-v0.5.md).
 
+## Web UI
+
+`newsroom serve` hosts the operator interface **inside the binary**: open
+`http://127.0.0.1:8787/` and the app renders. No separate web server, no Node
+process, nothing to install — the assets are embedded with `go:embed`, so
+`go install` and `make build` never need a toolchain beyond Go.
+
+```bash
+make serve                                        # build dist/newsroom and start it
+make serve ARGS="--workspace main --addr 127.0.0.1:9000"
+newsroom serve                                    # or from an installed binary
+```
+
+- **The same service:** the UI drives the same application service the CLI and
+  the TUI do, so a run started in the browser produces the same manifest, the
+  same review bundle and the same publication record.
+- **The new-run form is the recipe:** every control is built from
+  `GET /api/v1/recipes/{id}`, so a recipe that adds an input renders a control
+  for it with no change to the app; the server validates the inputs and is the
+  only verdict.
+- **Live progress over SSE:** the run detail and the runs list follow an
+  in-flight run, and every event is a hint to refetch — the API stays the
+  source of truth, so a dropped stream degrades to a poll.
+- **Review and publish in the browser:** the verdict is the one the CLI
+  computes, publishing rehearses first and asks twice, and credentials never
+  enter the page.
+- **Loopback by default:** a non-loopback bind needs `--allow-remote` and a
+  token; reaching a server bound to a wildcard address by name needs
+  `--allowed-host`. The full policy is in
+  [`docs/web-api-v0.9.md`](docs/web-api-v0.9.md).
+
+```bash
+curl http://127.0.0.1:8787/healthz        # {"status":"ok"}
+```
+
+Operator guide (setup, flags, troubleshooting, the offline end-to-end test):
+[`docs/web-ui.md`](docs/web-ui.md). Design record (stack, asset hashing,
+route table): [`docs/web-ui-v0.9.md`](docs/web-ui-v0.9.md). API reference:
+[`docs/web-api-v0.9.md`](docs/web-api-v0.9.md).
+
 ## Run Review
 
 Every run that reaches a terminal state (succeeded, failed, or cancelled)
@@ -775,7 +816,8 @@ make check
 (`make security`) and builds the CLI (`make build`).
 
 Individual gates can be run on their own, e.g. `make test`, `make fmt`,
-`make lint`, `make security` or `make clean`.
+`make lint`, `make security` or `make clean`. `make serve` builds the CLI and
+starts `newsroom serve` — pass extra flags through `ARGS`.
 
 ## Tools
 
