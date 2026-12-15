@@ -10,6 +10,7 @@
 package webapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,7 +177,7 @@ func (s *server) handleRuns(w http.ResponseWriter, r *http.Request) {
 func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 	var body RunCreateRequest
 	if err := decodeJSONBody(r, &body); err != nil {
-		writeError(w, &apiError{status: http.StatusBadRequest, code: codeBadRequest, err: err})
+		writeError(w, asBadRequest(err))
 		return
 	}
 	id, err := s.svc.StartNewRun(runContext(r), app.NewRunIntent{
@@ -362,9 +363,24 @@ func writeConflict(w http.ResponseWriter, inFlight string, err error) {
 
 // decodeJSONBody reads a bounded JSON object. An empty body decodes to the
 // zero value, which keeps lifecycle calls trivial to make.
+//
+// The bound is a 413, not a parse error: a body over MaxBodyBytes is read one
+// byte past the limit so the excess is *seen*, and the client is told how much
+// was allowed instead of being shown a truncated document.
 func decodeJSONBody(r *http.Request, dst any) error {
 	defer func() { _ = r.Body.Close() }()
-	dec := json.NewDecoder(io.LimitReader(r.Body, MaxBodyBytes))
+	buf, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("reading the request body: %w", err)
+	}
+	if len(buf) > MaxBodyBytes {
+		return &apiError{
+			status: http.StatusRequestEntityTooLarge,
+			code:   codeTooLarge,
+			err:    fmt.Errorf("the request body must be at most %d bytes", MaxBodyBytes),
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(buf))
 	if err := dec.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil

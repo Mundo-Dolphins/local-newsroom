@@ -122,6 +122,26 @@ The SPA fallback is mounted on `"/"`, the least specific pattern, so every
 `/api/v1/...` route keeps precedence (Go's `ServeMux` picks the most specific
 pattern).
 
+### What protects it (issue #180)
+
+The whole surface — the shell, the assets, the API and `/healthz` — sits behind
+`webapi.Security`, which answers with a `Host` allowlist and a fixed set of
+response headers (`Content-Security-Policy`, `Referrer-Policy: no-referrer`,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`). Two consequences
+for this document's stack:
+
+- **Nothing may be inline.** The CSP allows no inline script and no inline
+  style, so the shell stays markup and references only `/assets/…`; a test
+  asserts the shell carries no `<script>` or `<style>` without a `src`.
+- **Nothing may leave the origin.** No CDN, no font, no analytics. The app has
+  to work on a LAN with no internet access, and the CSP makes that a
+  property of the response rather than a promise in a comment.
+
+The `Host` allowlist is why the UI is reachable only at the address the server
+was started for (plus `--allowed-host`): a page whose domain resolves to
+loopback can open the connection but can never read the answer. The full
+policy is documented in [`web-api-v0.9.md` §7](web-api-v0.9.md#7-security).
+
 ## 5. Routing
 
 History API routing, no hash routes: `/runs/run-1/review` is the URL, and
@@ -402,16 +422,15 @@ the app — every read and write is guarded.
 | Go, end to end | `cmd/newsroom/serve_webui_test.go` | the real `serve` command over HTTP: deep links, refresh, asset caching, the token gate |
 | Go, the form schema | `internal/app/readapi_test.go` | the recipe detail the form is built from, including the source policy stance |
 | Go, review and publication | `internal/webapi/publication_test.go`, `cmd/newsroom/serve_publication_test.go`, `internal/app/review_verdict_test.go` | the verdict the page is built from, the dry-run rehearsal, the explicit confirmation, rejection, the receipts, and a cross-origin approval refused end to end |
+| Go, security | `internal/webapi/security_test.go`, `cmd/newsroom/serve_security_test.go` | the `Host` allowlist and the empty `Host`, the response headers, the body bound (413), the event-stream bound (429), and a walk of the API asserting no response carries a configured credential |
 | JavaScript | `internal/webui/webtest/*.test.js` (`make webtest`) | router matching and history, SSE backoff and refcounting, storage guards, the API error envelope, the route table, one component test per input type (`form.test.js`), the Markdown subset (`markdown.test.js`), the artifact and thread view models (`artifacts.test.js`), the run duration helpers (`dom.test.js`) and the publication rules (`publication.test.js`) |
 
 ## 13. What is still ahead
 
 The shell, the router, the live layer, the new-run form, the runs list, the run
-detail, the artifact viewers and the review/publish flow are done. What is left
-of the epic is hardening and documentation:
+detail, the artifact viewers, the review/publish flow and the security policy
+are done. What is left of the epic is documentation:
 
 | Issue | Adds |
 | --- | --- |
-| #180 | hardening: rate limits, audit trail, the security review |
 | #181 | documentation, the `make` target and the end-to-end suite |
-| #180 | security hardening (origin checks, rate limits, CSP) |

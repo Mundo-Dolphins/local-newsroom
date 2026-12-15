@@ -13,6 +13,7 @@ import (
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/webapi"
 )
 
 func TestValidateServePolicy(t *testing.T) {
@@ -77,7 +78,7 @@ func mustServeHandler(t *testing.T, a *app.App, token string) http.Handler {
 // cycle, above all) must hand the handler the same session it holds.
 func mustServeSessionHandler(t *testing.T, session *tuiApp, token string) http.Handler {
 	t.Helper()
-	h, err := serveHandler(session, token)
+	h, err := serveHandler(session, token, webapi.DefaultHostPolicy())
 	if err != nil {
 		t.Fatalf("serveHandler: %v", err)
 	}

@@ -11,11 +11,12 @@ the **run lifecycle** (issue #175): starting runs, reading their state and
 following their progress over SSE — plus the **run artifacts** (issue #178) the
 viewers read — plus **review and publication** (issue #179): the verdict a
 human approves, and the act of publishing through the same services the CLI
-and the TUI use.
+and the TUI use — all behind the **security policy** of issue #180.
 
 The run endpoints are documented in [section 4](#4-run-lifecycle), the artifact
-endpoints in [section 5](#5-run-artifacts) and the review/publication
-endpoints in [section 6](#6-review-and-publication).
+endpoints in [section 5](#5-run-artifacts), the review/publication endpoints in
+[section 6](#6-review-and-publication) and what protects all of it in
+[section 7](#7-security).
 
 The API is a **thin transport layer** over the same application service the
 CLI and the TUI use (`internal/app`). It contains no pipeline logic and
@@ -32,6 +33,8 @@ Related documents:
 ```
 browser (SPA, embedded in the binary, issue #176)
    │  GET/POST /api/v1/...
+   ▼
+webapi.Security  ── Host allowlist · response headers · body bound (issue #180)
    ▼
 internal/webapi  ── serialises app DTOs, maps errors to status codes
    │
@@ -61,17 +64,27 @@ newsroom serve --addr 127.0.0.1:8787
 | `--workspace` | — | `default` | workspace name |
 | `--workspace-root` | — | `~/.newsroom` | where runs are stored |
 | `--allow-remote` | — | off | required to bind a non-loopback address |
+| `--allowed-host` | — | — | extra `Host` the server answers; repeatable |
 
 The bearer token is `server.token`, an **environment reference**
 (`NEWSROOM_WEB_TOKEN`), never a literal in the config file. When a token is
 configured, every path except `/healthz` requires
-`Authorization: Bearer <token>`; the comparison is constant time.
+`Authorization: Bearer <token>`; both sides are hashed before a
+constant-time comparison, so neither the token nor its length can be
+recovered by timing the response.
 
 `/healthz` is the only unauthenticated route and answers
 `{"status":"ok"}`.
 
 Every API response carries `Content-Type: application/json`,
-`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Every
+response — including the refusals — carries the security headers of
+[section 7](#7-security).
+
+`--allowed-host` matters when the server binds an address that is not a name
+(`0.0.0.0`, `::`): the `Host` allowlist then holds only the loopback names, so
+reaching the server by its LAN address or name needs that name listed
+explicitly. See [section 7](#7-security).
 
 ## 2. Conventions
 
@@ -86,10 +99,12 @@ Every API response carries `Content-Type: application/json`,
   | Status | `code` | When |
   | --- | --- | --- |
   | 400 | `bad_request` | malformed request: bad recipe or run id, malformed JSON body, a publication action without `{"confirm":true}` |
-  | 403 | `forbidden` | a state-changing request that did not come from this server's own origin (see §6) |
+  | 403 | `forbidden` | a request whose `Host` the server does not serve, or a state-changing request that did not come from this server's own origin (§6, §7) |
   | 404 | `not_found` | the recipe or the run does not exist |
   | 405 | — | wrong method (Go's router answers this itself) |
   | 409 | `conflict` | another run or publication cycle is in flight (see below) |
+  | 413 | `too_large` | the request body is larger than the bound (64 KiB) |
+  | 429 | `too_many_requests` | the event streams are all open (see §7) |
   | 500 | `internal` | the request was fine, the server could not satisfy it |
   | 501 | `not_available` | the server was started without a publication surface |
 
@@ -584,7 +599,76 @@ preset — and the API sends their *names*, never their values. Free text that
 the engine stores (approval notes, diagnostics, receipts) passes through the
 same redaction as the CLI and the TUI.
 
-## 7. CLI parity
+## 7. Security
+
+The server is exposed to the browser's *other tabs*, even on loopback: any
+page can open a connection to `127.0.0.1`, and a page whose domain resolves to
+loopback can try to read this API as if it were same-origin. Three things
+follow from that, and all three are enforced by one middleware
+(`webapi.Security`, `internal/webapi/security.go`) that wraps the whole
+surface — the SPA, the API and `/healthz` — as the outermost layer, so even a
+**401** carries the headers.
+
+### Host allowlist (DNS rebinding)
+
+The `Host` header must name the server. The allowlist holds the loopback
+names (`127.0.0.1`, `::1`, `localhost`), the host the server bound, and
+anything `--allowed-host` named. A `Host` outside it — including an **empty**
+one, which cannot be told apart from a rebind — is refused with **403**
+`forbidden` before anything else runs:
+
+| `Host` | Result |
+| --- | --- |
+| `127.0.0.1:8787`, `localhost:8787`, `[::1]:8787` | handled normally |
+| the bound address, or a name in `--allowed-host` | handled normally |
+| `evil.example`, `127.0.0.1.evil.example`, `newsroom.lan` | **403** `forbidden` |
+| *(empty)* | **403** `forbidden` |
+
+This is what makes a rebinding attack useless: the attacker's page can open
+the connection, but the `Host` it is forced to send names a domain the server
+does not serve, and it can never read the answer.
+
+### Response headers
+
+Every response carries:
+
+| Header | Value | Why |
+| --- | --- | --- |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'` | no inline script, no inline style, no off-origin request of any kind |
+| `Referrer-Policy` | `no-referrer` | a run topic is not a referrer |
+| `X-Content-Type-Options` | `nosniff` | an artifact is never sniffed into a document |
+| `X-Frame-Options` | `DENY` | the UI is never embedded (belt to the CSP's `frame-ancestors`) |
+
+The CSP asks for nothing off-origin, and the shell it protects has nothing
+inline in it — a test asserts both, because a policy that has to be loosened
+to work is not a policy. Assets are content-hashed and cached immutably; the
+API and the shell are `no-store`.
+
+### Request bounds
+
+| Bound | Value | Answer when exceeded |
+| --- | --- | --- |
+| Request body | 64 KiB (`webapi.MaxBodyBytes`) | **413** `too_large` — refused before the handler reads it when the length is declared, by the decoder when it is not |
+| Concurrent event streams | 16 (`webapi.DefaultMaxStreams`) | **429** `too_many_requests` with `Retry-After: 5` |
+| Request headers | 10 s | connection closed |
+| Request body read | 30 s | connection closed |
+| Idle keep-alive | 2 min | connection closed |
+
+There is deliberately **no server-wide write timeout**: the event stream of
+issue #175 is long-lived by design. What bounds a stream is the idle limit,
+the stream bound and the shutdown grace.
+
+### Secrets
+
+No endpoint returns a resolved credential, and none names the environment
+variable that holds one. Everything a user can type — a run topic, an input
+value, an approval note — is stored and returned through the redaction
+boundary of `internal/run`, and configuration-derived strings that reach a
+response (a base URL, a target's display facts, preview metadata) pass through
+it again at the transport boundary, so a credential hidden in a URL
+(`https://user:password@host`) cannot reach a browser.
+
+## 8. CLI parity
 
 `newsroom recipes show <id> --json` prints **exactly** the object
 `GET /api/v1/recipes/{id}` returns, built by the same
@@ -595,10 +679,8 @@ and the API cannot drift apart.
 newsroom recipes show week-recap --profile-root ./profiles --author ana --json
 ```
 
-## 8. Not yet implemented
+## 9. Not yet implemented
 
 | Issue | Adds |
 | --- | --- |
-| #180 | hardening: rate limits, audit trail, the security review |
 | #181 | documentation, the `make` target and the end-to-end suite |
-| #180 | security hardening (origin checks, rate limits, CSP) |
