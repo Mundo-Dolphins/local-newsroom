@@ -1,13 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
 )
@@ -29,6 +32,7 @@ type recipesFlags struct {
 	profileRoot string
 	bundleRoot  string
 	publication string
+	json        bool
 }
 
 var rc recipesFlags
@@ -41,6 +45,8 @@ func init() {
 	f.StringVar(&rc.profileRoot, "profile-root", "", "profiles root directory (default: profiles.root from the configuration chain)")
 	f.StringVar(&rc.bundleRoot, "bundle-root", "", "editorial bundle directory (default: editorial.bundle_root from the configuration chain)")
 	f.StringVar(&rc.publication, "publication", "", "publication preset in the editorial bundle (default: editorial.publication from the configuration chain)")
+	// `show` only: emit the same form schema GET /api/v1/recipes/{id} serves.
+	recipesShowCmd.Flags().BoolVar(&rc.json, "json", false, "print the recipe form schema as JSON (the same object the read API serves)")
 
 	recipesCmd.AddCommand(recipesListCmd, recipesShowCmd)
 	rootCmd.AddCommand(recipesCmd)
@@ -202,6 +208,9 @@ var recipesShowCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("recipe %q: %w", args[0], err)
 		}
+		if rc.json {
+			return printRecipeSchema(cmd.OutOrStdout(), resolved)
+		}
 		fmt.Printf("# recipe %s (author layer: %q, hash: %s)\n", resolved.Recipe.ID, resolved.Author, shortHash(resolved.Hash))
 		data, err := marshalRecipeYAML(resolved.Recipe)
 		if err != nil {
@@ -216,6 +225,23 @@ var recipesShowCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// printRecipeSchema writes the recipe form schema as JSON — the same object
+// GET /api/v1/recipes/{id} serves, so the CLI and the read API cannot drift
+// apart (issue #174).
+func printRecipeSchema(out io.Writer, resolved *recipes.Resolved) error {
+	defaultFormat := ""
+	if v, _, err := appConfig.GetString(config.SettingOutputFormat, config.Override{}); err == nil {
+		defaultFormat = v
+	}
+	detail := app.RecipeDetailOf(resolved, defaultFormat)
+	data, err := json.MarshalIndent(detail, "", "  ")
+	if err != nil {
+		return fmt.Errorf("rendering recipe schema: %w", err)
+	}
+	_, err = fmt.Fprintf(out, "%s\n", data)
+	return err
 }
 
 // marshalRecipeYAML renders a resolved recipe as indented YAML for display.

@@ -129,6 +129,25 @@ func resetFlags(t *testing.T, cmds ...*cobra.Command) {
 	}
 }
 
+// resetCommandContexts clears the context cobra cached on c and every command
+// below it, so the next ExecuteContext installs a fresh one.
+//
+// Cobra propagates the context to a subcommand only while that subcommand has
+// none ("We have to pass global context to children command if context is
+// present on the parent command"), and ExecuteContext never clears the cached
+// one. A second Execute in the same process would therefore hand the command
+// the PREVIOUS test's — already cancelled — context, and a long-running
+// command like serve would shut down the instant it started.
+func resetCommandContexts(c *cobra.Command) {
+	//nolint:staticcheck // SA1012: clearing the cache is the whole point — a
+	// non-nil placeholder would stop cobra from propagating the next
+	// ExecuteContext's context to this command and its children.
+	c.SetContext(nil)
+	for _, sub := range c.Commands() {
+		resetCommandContexts(sub)
+	}
+}
+
 // resetAllCLIFlags resets the flags of every command the integration tests
 // drive, plus the root (which owns the persistent --config flag).
 func resetAllCLIFlags(t *testing.T) {
@@ -138,6 +157,8 @@ func resetAllCLIFlags(t *testing.T) {
 		runCmd, tuiCmd, serveCmd, reviewCmd, publishCmd, recipesCmd, recipesListCmd, recipesShowCmd, recipesTestCmd, recipesRecCmd, finalCmd, analyticsCmd,
 		memoryCmd, memoryStatsCmd, memoryEntityCmd, memorySearchCmd, memoryStaleCmd,
 		memoryFeedbackCmd, memorySuggestionsCmd, memoryReviewCmd, memoryInvalidateCmd, memoryForgetCmd)
+
+	resetCommandContexts(rootCmd)
 
 	// pflag slice flags (e.g. --url) accumulate values on repeated Set() calls
 	// once a flag has been changed, so DefValue resets do not clear them.

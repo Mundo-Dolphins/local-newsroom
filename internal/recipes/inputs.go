@@ -3,6 +3,7 @@ package recipes
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -23,11 +24,56 @@ import (
 // Resolved values are the ONLY way a recipe run receives user data: they are
 // values, never code, never a bypass of engine constraints.
 func (r *Recipe) ResolveInputs(values map[string]string) ([]ResolvedInput, error) {
-	resolved := make([]ResolvedInput, 0, len(r.Inputs))
-	provided := make(map[string]bool, len(values))
-	for k := range values {
-		provided[k] = true
+	resolved, errs := r.ValidateInputs(values)
+	if len(errs) > 0 {
+		return nil, errs[0].Err()
 	}
+	return resolved, nil
+}
+
+// Input error codes: they let a front end map a failure onto the control it
+// came from without matching message text.
+const (
+	// InputErrMissing is a required input with no value and no default.
+	InputErrMissing = "missing"
+	// InputErrInvalid is a value that fails the input's type or constraints.
+	InputErrInvalid = "invalid"
+	// InputErrUnknown is a value name the recipe does not declare.
+	InputErrUnknown = "unknown"
+)
+
+// InputError is one input validation failure, keyed by the offending input
+// name so a form can render it on the right field (issue #174).
+//
+// Name is "" for whole-recipe problems that belong to no single field.
+// Message is display-safe: it never contains the offending raw value.
+type InputError struct {
+	// Name is the input the failure belongs to ("" when it belongs to none).
+	Name string `json:"name,omitempty"`
+	// Code classifies the failure: missing, invalid, or unknown.
+	Code string `json:"code"`
+	// Message is the human explanation.
+	Message string `json:"message"`
+}
+
+// Err renders the failure as an error wrapping ErrInvalid, preserving the
+// message ResolveInputs has always produced.
+func (e InputError) Err() error {
+	return fmt.Errorf("%w: %s", ErrInvalid, e.Message)
+}
+
+// ValidateInputs resolves the values and reports every field failure instead
+// of stopping at the first one.
+//
+// It is the single source of truth for input validation: ResolveInputs is a
+// thin wrapper over it, and the web API (issue #174) maps its errors onto
+// form fields. No caller may reimplement these rules.
+//
+// The returned errors are ordered deterministically: declared inputs in
+// declaration order first, then unknown names sorted alphabetically.
+func (r *Recipe) ValidateInputs(values map[string]string) ([]ResolvedInput, []InputError) {
+	resolved := make([]ResolvedInput, 0, len(r.Inputs))
+	var errs []InputError
 	for _, def := range r.Inputs {
 		raw, hasValue := values[def.Name]
 		if hasValue {
@@ -39,14 +85,24 @@ func (r *Recipe) ResolveInputs(values map[string]string) ([]ResolvedInput, error
 				raw = def.Default
 				usedDefault = true
 			} else if def.Required {
-				return nil, fmt.Errorf("%w: missing required input %q (%s)", ErrInvalid, def.Name, describeConstraint(def))
+				errs = append(errs, InputError{
+					Name:    def.Name,
+					Code:    InputErrMissing,
+					Message: fmt.Sprintf("missing required input %q (%s)", def.Name, describeConstraint(def)),
+				})
+				continue // optional, absent
 			} else {
 				continue // optional, absent
 			}
 		}
 		v, err := coerceValue(def, raw)
 		if err != nil {
-			return nil, fmt.Errorf("%w: input %q: %s", ErrInvalid, def.Name, err)
+			errs = append(errs, InputError{
+				Name:    def.Name,
+				Code:    InputErrInvalid,
+				Message: fmt.Sprintf("input %q: %s", def.Name, err),
+			})
+			continue
 		}
 		resolved = append(resolved, ResolvedInput{
 			Input:    def,
@@ -59,11 +115,23 @@ func (r *Recipe) ResolveInputs(values map[string]string) ([]ResolvedInput, error
 	for _, def := range r.Inputs {
 		declared[def.Name] = true
 	}
+	var unknown []string
 	for k := range values {
 		if !declared[k] {
-			return nil, fmt.Errorf("%w: unknown input %q (recipe %q declares: %s)",
-				ErrInvalid, k, r.ID, declaredNames(r.Inputs))
+			unknown = append(unknown, k)
 		}
+	}
+	sort.Strings(unknown)
+	for _, k := range unknown {
+		errs = append(errs, InputError{
+			Name: k,
+			Code: InputErrUnknown,
+			Message: fmt.Sprintf("unknown input %q (recipe %q declares: %s)",
+				k, r.ID, declaredNames(r.Inputs)),
+		})
+	}
+	if len(errs) > 0 {
+		return nil, errs
 	}
 	return resolved, nil
 }

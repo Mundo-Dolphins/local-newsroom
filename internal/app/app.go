@@ -239,6 +239,7 @@ func recipeInputOptions(inputs []recipes.Input) []RecipeInputOption {
 			Default:     in.Default,
 			Description: in.Description,
 			Choices:     in.Choices,
+			Pattern:     in.Pattern,
 			Min:         in.Min,
 			Max:         in.Max,
 		})

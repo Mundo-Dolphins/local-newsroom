@@ -119,35 +119,44 @@ type ProfileOption struct {
 // RecipeOption is one selectable editorial recipe (v0.6).
 type RecipeOption struct {
 	// ID is the recipe identifier to pass in NewRunIntent.Recipe.
-	ID string
+	ID string `json:"id"`
 	// Title is the human name ("" falls back to the ID for display).
-	Title string
+	Title string `json:"title"`
+	// Description is the recipe's short summary.
+	Description string `json:"description,omitempty"`
+	// Version is the recipe's own version string ("" when unset).
+	Version string `json:"version,omitempty"`
+	// OutputFormat is the format the recipe presets ("" = none).
+	OutputFormat string `json:"output_format,omitempty"`
 	// Detail is a short display note (e.g. the layer it came from).
-	Detail string
+	Detail string `json:"detail,omitempty"`
 	// Inputs is the recipe's declared input schema (the read API contract
 	// the run form renders: name, type, constraints, help text).
-	Inputs []RecipeInputOption
+	Inputs []RecipeInputOption `json:"inputs"`
 }
 
 // RecipeInputOption is one declared input of a recipe option: the display
 // form of recipes.Input (issue #172, shared by the TUI and the web UI).
 type RecipeInputOption struct {
 	// Name is the input name (--input name=value).
-	Name string
+	Name string `json:"name"`
 	// Type is the input type: string, int, date, week, or url.
-	Type string
+	Type string `json:"type"`
 	// Required marks the input as mandatory (no default).
-	Required bool
+	Required bool `json:"required"`
 	// Default is the value used when none is provided.
-	Default string
+	Default string `json:"default,omitempty"`
 	// Description is the human help text.
-	Description string
-	// Choices constrains string values to an enum ("" when unconstrained).
-	Choices []string
+	Description string `json:"description,omitempty"`
+	// Choices constrains string values to an enum (nil when unconstrained).
+	Choices []string `json:"choices,omitempty"`
+	// Pattern is the regular expression string values must match ("" when
+	// unconstrained); the form uses it as a client-side hint only.
+	Pattern string `json:"pattern,omitempty"`
 	// Min is the lower bound (nil when unconstrained).
-	Min *int
+	Min *int `json:"min,omitempty"`
 	// Max is the upper bound (nil when unconstrained).
-	Max *int
+	Max *int `json:"max,omitempty"`
 }
 
 // NewRunIntent is the user's specification of a new run. Values mirror the

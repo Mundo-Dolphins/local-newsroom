@@ -34,11 +34,8 @@ func recipeAuthor(r *runResolved, intent Intent) string {
 		return a
 	}
 	if spec := intent.ProfileSpec; spec != "" {
-		if i := strings.LastIndex(spec, "/"); i >= 0 && i < len(spec)-1 {
-			return spec[i+1:]
-		}
-		if !strings.Contains(spec, "/") {
-			return spec
+		if author := profileSpecAuthor(spec); author != "" {
+			return author
 		}
 	}
 	if r.profilesNameSet && !strings.ContainsRune(r.profilesName, '/') {
