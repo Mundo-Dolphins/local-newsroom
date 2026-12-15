@@ -69,7 +69,15 @@ func TestIsLoopbackAddr(t *testing.T) {
 // web UI cannot be loaded (it is embedded, so that is a build-time problem).
 func mustServeHandler(t *testing.T, a *app.App, token string) http.Handler {
 	t.Helper()
-	h, err := serveHandler(a, token)
+	return mustServeSessionHandler(t, &tuiApp{App: a}, token)
+}
+
+// mustServeSessionHandler builds the HTTP surface over an existing session. A
+// test that has to observe the session's own state (an in-flight publication
+// cycle, above all) must hand the handler the same session it holds.
+func mustServeSessionHandler(t *testing.T, session *tuiApp, token string) http.Handler {
+	t.Helper()
+	h, err := serveHandler(session, token)
 	if err != nil {
 		t.Fatalf("serveHandler: %v", err)
 	}
@@ -187,7 +195,7 @@ func TestServeUntilSignal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var logs strings.Builder
 	done := make(chan error, 1)
-	go func() { done <- serveUntilSignal(ctx, ln, h, a, &logs) }()
+	go func() { done <- serveUntilSignal(ctx, ln, h, &tuiApp{App: a}, &logs) }()
 
 	// The server answers while running.
 	resp, err := http.Get(base + "/healthz")

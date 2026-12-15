@@ -64,6 +64,10 @@ type Service interface {
 	// RunArtifact reads one artifact of a run by kind, confined to the run's
 	// own directory.
 	RunArtifact(id, kind string) (app.RunArtifact, error)
+	// Review returns the review verdict of a run: whether its output is
+	// ready to use, why, and the numbers a reviewer reads first.
+	Review(id string) (app.ReviewVerdict, error)
+
 	// StartNewRun claims and persists a new run and returns its ID as soon as
 	// it is persisted; execution continues in the background.
 	StartNewRun(ctx context.Context, intent app.NewRunIntent) (string, error)
@@ -174,24 +178,38 @@ type validateRequest struct {
 // Routing
 // ---------------------------------------------------------------------------
 
-// Handler returns the /api/v1 router for a service.
+// Handler returns the /api/v1 router for a service, without publication.
 func Handler(svc Service) http.Handler {
+	return HandlerWith(svc, nil)
+}
+
+// HandlerWith returns the /api/v1 router for a service and a publication
+// service. A nil publication service leaves the read and lifecycle routes
+// working and the publication routes answering 501.
+func HandlerWith(svc Service, pub PublicationService) http.Handler {
 	mux := http.NewServeMux()
-	Mount(mux, svc)
+	MountWith(mux, svc, pub)
 	return mux
 }
 
-// Mount registers the /api/v1 routes on an existing mux, so a host command
+// Mount registers the /api/v1 routes on an existing mux without publication.
+func Mount(mux *http.ServeMux, svc Service) {
+	MountWith(mux, svc, nil)
+}
+
+// MountWith registers the /api/v1 routes on an existing mux, so a host command
 // can add its own routes (health check, static SPA) around them and wrap the
 // whole thing in middleware.
-func Mount(mux *http.ServeMux, svc Service) {
-	s := &server{svc: svc, sseInterval: sseInterval}
+func MountWith(mux *http.ServeMux, svc Service, pub PublicationService) {
+	s := &server{svc: svc, pub: pub, sseInterval: sseInterval}
 	s.mount(mux)
 }
 
 // server carries the service the handlers call.
 type server struct {
 	svc Service
+	// pub is the publication surface, nil when this server cannot publish.
+	pub PublicationService
 	// sseInterval is how often the event stream re-reads a run's manifest.
 	sseInterval time.Duration
 }
@@ -202,15 +220,40 @@ func (s *server) mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+APIVersion+"/profiles", s.handleProfiles)
 	mux.HandleFunc("GET "+APIVersion+"/recipes", s.handleRecipes)
 	mux.HandleFunc("GET "+APIVersion+"/recipes/{id}", s.handleRecipe)
-	mux.HandleFunc("POST "+APIVersion+"/recipes/{id}/validate", s.handleValidate)
-	mux.HandleFunc(APIVersion+"/runs", s.handleRuns)
+	mux.HandleFunc("POST "+APIVersion+"/recipes/{id}/validate", s.write(s.handleValidate))
+	mux.HandleFunc(APIVersion+"/runs", s.write(s.handleRuns))
 	mux.HandleFunc("GET "+APIVersion+"/runs/{id}", s.handleRunDetail)
 	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/artifacts", s.handleRunArtifacts)
 	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/artifacts/{kind}", s.handleRunArtifact)
-	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/resume", s.handleRunResume)
-	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/cancel", s.handleRunCancel)
-	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/stages/{stage}/retry", s.handleRunRetry)
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/resume", s.write(s.handleRunResume))
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/cancel", s.write(s.handleRunCancel))
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/stages/{stage}/retry", s.write(s.handleRunRetry))
 	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/events", s.handleRunEvents)
+	// Review and publication (issue #179).
+	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/review", s.handleRunReview)
+	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/publication", s.handlePublicationState)
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/publication/approve", s.write(s.handlePublicationApprove))
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/publication/reject", s.write(s.handlePublicationReject))
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/publication/resume", s.write(s.handlePublicationResume))
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/publication/cancel", s.write(s.handlePublicationCancel))
+}
+
+// write wraps a state-changing handler with the same-origin guard (issue
+// #179): every route that changes something — starting a run, approving a
+// publication — refuses a request a browser did not send from this server's
+// own origin.
+//
+// Reads are not wrapped: a cross-origin read is protected by the bearer token,
+// and blocking it here would break nothing but add a second gate for the same
+// attack.
+func (s *server) write(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if reason, blocked := crossOriginReason(r); blocked {
+			writeError(w, &apiError{status: http.StatusForbidden, code: codeForbidden, err: errors.New(reason)})
+			return
+		}
+		h(w, r)
+	}
 }
 
 func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {

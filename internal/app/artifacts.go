@@ -44,10 +44,15 @@ type ViewableArtifact struct {
 // may open, in the order a reader meets them. Kinds are stable identifiers;
 // the paths come from the run package's own constants so a layout change is
 // made once, where the pipeline makes it.
+// ReviewArtifactKind is the kind that serves review.md. It is a constant
+// because two front ends route on it (the reviewer's page and the artifact
+// viewer), and a rename must not silently break either.
+const ReviewArtifactKind = "review"
+
 var viewableArtifacts = []ViewableArtifact{
 	{Kind: "article", Name: "Article", Path: run.ArtifactPathArticle},
 	{Kind: "thread", Name: "Thread", Path: run.ArtifactPathThread},
-	{Kind: "review", Name: "Review bundle", Path: run.ReviewFileName},
+	{Kind: ReviewArtifactKind, Name: "Review bundle", Path: run.ReviewFileName},
 	{Kind: "sources", Name: "Source selection", Path: run.ArtifactPathSourcesIndex},
 	{Kind: "fetch", Name: "Fetch index", Path: run.ArtifactPathFetchIndex},
 	{Kind: "documents", Name: "Documents", Path: run.ArtifactPathDocumentsIndex},

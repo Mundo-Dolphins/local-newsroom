@@ -73,6 +73,13 @@ func TestApprovalMethodsAndStatuses(t *testing.T) {
 			t.Errorf("%q should be a valid method", m)
 		}
 	}
+	// Every surface that can record an approval has its own method, so the
+	// audit record says where the human said yes (issue #179).
+	for _, want := range []ApprovalMethod{ApprovalMethodCLI, ApprovalMethodTUI, ApprovalMethodWeb, ApprovalMethodManual, ApprovalMethodCustom} {
+		if !want.Valid() {
+			t.Errorf("%q must be a valid method", want)
+		}
+	}
 	if ApprovalMethod("weird").Valid() {
 		t.Error("unknown methods must not be valid")
 	}

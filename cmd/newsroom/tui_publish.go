@@ -474,7 +474,29 @@ func (a *tuiApp) PublicationState(ctx context.Context, runID string, opts tui.Pu
 // flight. When everything passes it records an explicit TUI approval for
 // every actionable plan (bound to the exact artifact digest) and starts
 // the publication cycle asynchronously.
+//
+// The web UI drives the same flow through approvePublication with its own
+// audit method, so a browser approval is recorded as a browser approval.
 func (a *tuiApp) ApprovePublication(ctx context.Context, runID string) error {
+	return a.approvePublication(ctx, runID, publishApproval{
+		method: publication.ApprovalMethodTUI,
+		note:   "approved in the newsroom TUI",
+	})
+}
+
+// publishApproval is how a surface records the human's approval: the audit
+// method that names the surface and the operator's own note.
+//
+// The TUI and the web UI share the whole approval flow (gate, digest
+// binding, cycle) and differ only in these two fields, so the audit record
+// can say which surface the human used without the flow being written twice.
+type publishApproval struct {
+	method publication.ApprovalMethod
+	note   string
+}
+
+// approvePublication is the shared approval flow behind both surfaces.
+func (a *tuiApp) approvePublication(ctx context.Context, runID string, approval publishApproval) error {
 	a.mu.Lock()
 	if inFlight := a.InFlight(); inFlight != "" {
 		a.mu.Unlock()
@@ -542,8 +564,8 @@ func (a *tuiApp) ApprovePublication(ctx context.Context, runID string) error {
 	for _, p := range pending {
 		_, _, err := svcs.orch.Approve(ctx, p.planID, publish.Approval{
 			ApprovedBy:      approver,
-			Method:          publication.ApprovalMethodTUI,
-			Note:            "approved in the newsroom TUI",
+			Method:          approval.method,
+			Note:            approval.note,
 			DigestConfirmed: p.digest,
 		})
 		if err != nil {

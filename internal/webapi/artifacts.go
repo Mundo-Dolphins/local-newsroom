@@ -29,6 +29,9 @@ const MaxArtifactBytes = 4 << 20 // 4 MiB
 // codeTooLarge is the error code of an artifact the viewer refuses to inline.
 const codeTooLarge = "too_large"
 
+// codeNotAvailable is the error code of a capability this server has not got.
+const codeNotAvailable = "not_available"
+
 // ---------------------------------------------------------------------------
 // Wire types
 // ---------------------------------------------------------------------------
