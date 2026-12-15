@@ -78,6 +78,13 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
+      # Set up Node before the quality gates so `make webtest` can run: the
+      # web UI has no build step, Node is a test dependency only.
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
       # Install tools only if not cached
       - name: Install tools
         if: steps.restore-tools.outputs.cache-hit != 'true'

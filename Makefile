@@ -8,8 +8,9 @@
 #     make coverage        Run tests with coverage, enforce COVER_MIN total coverage
 #     make lint            Run golangci-lint over ./...
 #     make security        Run gosec over ./...
+#     make webtest         Run the SPA's Node tests (internal/webui/webtest)
 #     make build           Build the newsroom CLI into dist/
-#     make check           Run every quality gate (fmt vet coverage lint security build)
+#     make check           Run every quality gate (fmt vet coverage lint security webtest build)
 #     make clean           Remove build and coverage artifacts
 #
 
@@ -39,7 +40,7 @@ COVERAGE_OUT = $(CURDIR)/coverage.out
 # Supports decimals, e.g. COVER_MIN=82.5. Enforced by `make coverage`.
 COVER_MIN ?= 80
 
-.PHONY: help fmt vet test coverage lint security build check tools gosec-sync clean
+.PHONY: help fmt vet test coverage lint security webtest build check tools gosec-sync clean
 .PHONY: $(GOLANGCI_LINT) $(GOSSEC)
 
 # ---- Dependency bootstrap (kept separate from validation targets) ------------
@@ -117,6 +118,22 @@ security: $(GOSSEC)
 gosec-sync:
 	@sh $(GOSSEC_WRAPPER)/sync.sh
 
+# ---- Web UI tests --------------------------------------------------------------
+
+# The embedded SPA is plain ES modules with no build step, so its tests are
+# plain Node tests against the same sources the binary embeds. Node is a
+# development dependency only: `make build` and `go install` never need it.
+WEB_TEST ?= node
+WEB_DIR = internal/webui/webtest
+
+webtest:
+	@command -v $(WEB_TEST) >/dev/null 2>&1 || { \
+		echo "ERROR: $(WEB_TEST) is not installed; the SPA tests need it"; \
+		exit 1; \
+	}; \
+	echo "+ $(WEB_TEST) --test $(WEB_DIR)"; \
+	cd $(WEB_DIR) && $(WEB_TEST) --import ./hooks.mjs --test ./
+
 # ---- Build ---------------------------------------------------------------------
 
 build:
@@ -125,7 +142,7 @@ build:
 
 # ---- Quality gate ---------------------------------------------------------------
 
-check: fmt vet coverage lint security build
+check: fmt vet coverage lint security webtest build
 
 # ---- Help ------------------------------------------------------------------------
 
@@ -139,8 +156,9 @@ help:
 	@echo "  coverage   - Run tests with coverage, enforce COVER_MIN threshold"
 	@echo "  lint       - Run golangci-lint over all packages"
 	@echo "  security   - Run gosec over all packages"
+	@echo "  webtest    - Run the embedded SPA's Node tests"
 	@echo "  build      - Build the newsroom CLI into dist/"
-	@echo "  check      - Run all quality gates (fmt vet coverage lint security build)"
+	@echo "  check      - Run all quality gates (fmt vet coverage lint security webtest build)"
 	@echo "  clean      - Remove build and coverage artifacts"
 
 # ---- Clean ----------------------------------------------------------------------

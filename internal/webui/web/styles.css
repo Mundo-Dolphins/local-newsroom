@@ -1,0 +1,378 @@
+/*
+ * The application shell's styles (issue #176).
+ *
+ * One stylesheet, no preprocessor, no external font or icon: the app has to
+ * work offline. The theme is a pair of custom properties swapped by
+ * <html data-theme>, and the layout is a single column that reflows on narrow
+ * screens.
+ */
+
+:root {
+  --bg: #ffffff;
+  --fg: #16181d;
+  --muted: #5b616e;
+  --line: #d9dde3;
+  --panel: #f7f8fa;
+  --accent: #1f6feb;
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --error: #b42318;
+  --focus: #0b5fff;
+}
+
+html[data-theme="dark"] {
+  --bg: #14161a;
+  --fg: #e8eaed;
+  --muted: #9aa0aa;
+  --line: #2c3038;
+  --panel: #1b1e24;
+  --accent: #6aa5ff;
+  --ok: #4ac26b;
+  --warn: #d29922;
+  --error: #ff6b6b;
+  --focus: #7ab0ff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+a {
+  color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+}
+
+.skip-link:focus {
+  left: 1rem;
+  top: 0.5rem;
+  background: var(--bg);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  z-index: 10;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 0 1rem 2rem;
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  font-weight: 600;
+  text-decoration: none;
+  color: var(--fg);
+}
+
+.nav {
+  display: flex;
+  gap: 1rem;
+}
+
+.nav a[aria-current="page"] {
+  font-weight: 600;
+}
+
+.statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-left: auto;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.status-item.ok {
+  color: var(--ok);
+}
+
+.status-item.warn {
+  color: var(--warn);
+}
+
+.theme {
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.25rem 0.6rem;
+  cursor: pointer;
+}
+
+.livebar:empty {
+  display: none;
+}
+
+.livebar {
+  padding: 0.5rem 0 0;
+}
+
+.content {
+  flex: 1;
+  padding: 1rem 0;
+}
+
+.content:focus {
+  outline: none;
+}
+
+.footer {
+  border-top: 1px solid var(--line);
+  padding-top: 0.75rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+  display: flex;
+  gap: 0.5rem;
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+
+.panel-title {
+  margin: 0 0 0.75rem;
+  font-size: 1.05rem;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0;
+}
+
+.fields dt {
+  color: var(--muted);
+}
+
+.fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.table caption {
+  text-align: left;
+  color: var(--muted);
+  padding-bottom: 0.25rem;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.table code {
+  overflow-wrap: anywhere;
+  font-size: 0.85em;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.8rem;
+  background: var(--bg);
+}
+
+.badge-succeeded,
+.badge-ok,
+.badge-live {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.badge-running,
+.badge-connecting,
+.badge-reconnecting {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.badge-failed,
+.badge-disconnected {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.badge-cancelled,
+.badge-skipped {
+  color: var(--muted);
+}
+
+.message {
+  margin: 0.5rem 0;
+}
+
+.message-error {
+  color: var(--error);
+}
+
+.message-info {
+  color: var(--muted);
+}
+
+.warnings li {
+  color: var(--warn);
+}
+
+.errors li.error {
+  color: var(--error);
+}
+
+.event-log {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  color: var(--muted);
+  list-style: none;
+  padding: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.75rem 0 0;
+}
+
+button,
+.button {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.35rem 0.75rem;
+  cursor: pointer;
+  text-decoration: none;
+  font: inherit;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.run-form {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 40rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.field label {
+  font-weight: 600;
+}
+
+.field input[type="text"],
+.field select,
+.field textarea {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+}
+
+.field-checkbox {
+  grid-template-columns: max-content 1fr;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.form-status {
+  margin: 0;
+}
+
+.kind-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.run-id,
+.loading {
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 40rem) {
+  .topbar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .statusbar {
+    margin-left: 0;
+  }
+
+  .fields {
+    grid-template-columns: 1fr;
+  }
+
+  .table th:nth-child(3),
+  .table td:nth-child(3) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

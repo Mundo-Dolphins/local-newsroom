@@ -65,6 +65,17 @@ func TestIsLoopbackAddr(t *testing.T) {
 }
 
 // serveTestApp builds an app service over a throwaway workspace root.
+// mustServeHandler builds the HTTP surface, failing the test when the embedded
+// web UI cannot be loaded (it is embedded, so that is a build-time problem).
+func mustServeHandler(t *testing.T, a *app.App, token string) http.Handler {
+	t.Helper()
+	h, err := serveHandler(a, token)
+	if err != nil {
+		t.Fatalf("serveHandler: %v", err)
+	}
+	return h
+}
+
 func serveTestApp(t *testing.T) *app.App {
 	t.Helper()
 	a, err := app.New(app.Options{Config: appConfig, WorkspaceRoot: t.TempDir(), WorkspaceName: "serve-test"})
@@ -75,7 +86,7 @@ func serveTestApp(t *testing.T) *app.App {
 }
 
 func TestServeHandlerHealthz(t *testing.T) {
-	h := serveHandler(serveTestApp(t), "")
+	h := mustServeHandler(t, serveTestApp(t), "")
 	ln := mustListen(t)
 	srv := &http.Server{Handler: h}
 	go func() { _ = srv.Serve(ln) }()
@@ -99,7 +110,7 @@ func TestServeHandlerHealthz(t *testing.T) {
 }
 
 func TestServeHandlerTokenGate(t *testing.T) {
-	h := serveHandler(serveTestApp(t), "s3cret-token")
+	h := mustServeHandler(t, serveTestApp(t), "s3cret-token")
 	ln := mustListen(t)
 	srv := &http.Server{Handler: h}
 	go func() { _ = srv.Serve(ln) }()
@@ -169,7 +180,7 @@ func TestServeHandlerTokenGate(t *testing.T) {
 // without an error.
 func TestServeUntilSignal(t *testing.T) {
 	a := serveTestApp(t)
-	h := serveHandler(a, "")
+	h := mustServeHandler(t, a, "")
 	ln := mustListen(t)
 	base := "http://" + ln.Addr().String()
 

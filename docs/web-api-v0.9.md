@@ -20,11 +20,12 @@ is exactly a value `newsroom run --input name=value` would accept.
 
 Related documents:
 
+- [`web-ui-v0.9.md`](web-ui-v0.9.md) — the SPA served by `newsroom serve`, which is this API's only client
 - [`recipes-v0.6.md`](recipes-v0.6.md) — the recipe document and its `inputs` schema
 - [`tui-v0.6.md`](tui-v0.6.md) — the terminal surface over the same service
 
 ```
-browser (SPA, issue #176)
+browser (SPA, embedded in the binary, issue #176)
    │  GET/POST /api/v1/...
    ▼
 internal/webapi  ── serialises app DTOs, maps errors to status codes
@@ -425,7 +426,6 @@ absent here:
 
 | Issue | Adds |
 | --- | --- |
-| #176 | the embedded SPA and client-side routing |
 | #177 | the recipe-driven run form |
 | #178 | runs list, run detail and artifact viewers |
 | #179 | review and publish (Hugo, Git, Bluesky) |

@@ -21,6 +21,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/webapi"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/webui"
 )
 
 // serveCmd is the "newsroom serve" subcommand (issue #173): the
@@ -90,9 +91,14 @@ func doServe(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	handler, err := serveHandler(a, token)
+	if err != nil {
+		return err
+	}
+
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "newsroom serve: listening on http://%s (workspace %q)\n", ln.Addr(), sf.workspace)
-	if err := serveUntilSignal(ctx, ln, serveHandler(a, token), a, cmd.ErrOrStderr()); err != nil {
+	if err := serveUntilSignal(ctx, ln, handler, a, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintln(out, "newsroom serve: stopped")
@@ -158,10 +164,11 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// serveHandler builds the HTTP surface: /healthz plus the /api/v1 read API
-// (issue #174); when a token is configured every path except /healthz
-// requires the bearer token.
-func serveHandler(a *app.App, token string) http.Handler {
+// serveHandler builds the HTTP surface: /healthz, the /api/v1 read API
+// (issue #174) and the embedded single-page application (issue #176), which is
+// registered on "/" so it answers every path the API does not own. When a token
+// is configured every path except /healthz requires the bearer token.
+func serveHandler(a *app.App, token string) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -169,8 +176,16 @@ func serveHandler(a *app.App, token string) http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 	webapi.Mount(mux, a)
+	// The SPA is the fallback: deep links, refreshes and unknown client-side
+	// routes all render the app. "/" is the least specific pattern Go's mux
+	// knows, so every API route keeps precedence over it.
+	spa, err := webui.Handler()
+	if err != nil {
+		return nil, fmt.Errorf("loading the web UI: %w", err)
+	}
+	mux.Handle("/", spa)
 	if token == "" {
-		return mux
+		return mux, nil
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
@@ -183,7 +198,7 @@ func serveHandler(a *app.App, token string) http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}), nil
 }
 
 // serveAuthorized reports whether the request carries the configured bearer
