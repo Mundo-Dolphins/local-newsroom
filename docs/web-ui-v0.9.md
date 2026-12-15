@@ -9,8 +9,8 @@ Updated: 2026-12-15
 Node process and nothing to install.
 
 This document records the two decisions the ticket asked to be written down —
-the **stack** and the **build process** — plus the route table and the caching
-contract.
+the **stack** and the **build process** — plus the route table, the caching
+contract and the views.
 
 Related documents:
 
@@ -131,10 +131,10 @@ refreshing it, sharing it or opening it in a new tab all work.
 | --- | --- | --- |
 | `/` | redirect → `/runs/new` | `replaceState`: the back button skips it |
 | `/runs/new` | new run | accepts `?recipe=<id>&profile=<spec>`; the form is built from the recipe's input schema (§6) |
-| `/runs` | runs list | polls `/api/v1/runs` and follows the in-flight run over SSE |
-| `/runs/:id` | run detail | stages, logs, metrics, resume/retry/cancel |
+| `/runs` | runs list | the status filter is in the URL; follows the in-flight run over SSE (§8) |
+| `/runs/:id` | run detail | stage timeline, logs, metrics, and the controls the run authorises (§8) |
 | `/runs/:id/review` | review | the review and publish flow lands in #179 |
-| `/runs/:id/artifacts/:kind` | artifact viewer | `all` lists every artifact of the run |
+| `/runs/:id/artifacts/:kind` | artifact viewer | `all` lists every artifact of the run (§8) |
 | anything else | not found | rendered **inside the shell**, never a blank page |
 
 Behaviour the ticket asked for and the router owns:
@@ -223,7 +223,80 @@ subscriber and closes with the last.
   re-read the API, which stays the single source of truth. A dropped stream
   degrades to a poll, not to a stale screen.
 
-## 8. Storage
+## 8. Runs, run detail and artifacts
+
+Three views, one rule: **every document of a run is a URL**. A list, a run and
+an artifact are all openable, shareable and bookmarkable, and none of them
+needs a reload to get there (§5).
+
+### The runs list
+
+`/runs` is the workspace at a glance. Each row shows the topic (linking to the
+run) over its id, the status, the recipe, the profile, the model, when it
+started and last changed, how long it took, and its warning and error counts —
+the columns an operator scans to decide what to open.
+
+- The **status filter lives in the URL** (`/runs?status=failed`), so a filtered
+  list is shareable and the back button still behaves.
+- The list **refreshes itself** while a run is in flight: it subscribes to that
+  run's event stream (§7) and, as a fallback, polls `/api/v1/runs` every five
+  seconds. Both stop when the view is torn down, and the poll pauses while the
+  tab is hidden.
+- The row of the in-flight run is marked, so a long list still says where the
+  action is.
+
+### The run detail
+
+`/runs/:id` renders the run's state and keeps it current over the same event
+stream: every event is a hint to refetch, and the API stays the source of
+truth (§7).
+
+- **A stage timeline** — one row per stage, in pipeline order, with a state
+  marker, the status, the attempt count when a stage took more than one go, the
+  error when it had one, and its start and finish.
+- **The run's own verdicts**: warnings, errors, and the failure reason ("Run
+  stopped: …") rendered next to each other, because they are the same story.
+- **Controls the service authorises** — `Resume` only when the run reports
+  itself resumable (with the reason it gives), `Retry <stage>` only when it
+  names a failed stage, `Cancel` only while it runs. A disabled action would be
+  a lie; an absent one is honest.
+- Metrics (claims supported, quality, findings, publication counters) and the
+  events this view has seen, so a live view can be *seen* to be live.
+
+### The artifact viewers
+
+`/runs/:id/artifacts/:kind`, with `all` as the index. The index lists what the
+run wrote — bytes, run-relative path, and a view link per artifact — and says
+plainly which kinds were never written.
+
+| Kind | Viewer |
+| --- | --- |
+| `article`, `review` | Markdown |
+| `thread` | numbered posts, each with its **grapheme count against the 300 limit** |
+| `dossier`, `verification`, … (JSON) | pretty-printed JSON |
+| anything else | text |
+
+Every viewer offers **Download raw**, because the file on disk is the artefact
+of record and the rendering is a courtesy; the article and the thread also have
+copy buttons (the clipboard API where it is available, a fallback where it is
+not — a newsroom server on a LAN address is plain HTTP).
+
+The **thread viewer counts what the network counts**. A post that reads fine on
+screen can still be rejected, and the adapter never truncates to fit: it fails
+closed so the digest stays bound to what was reviewed. Showing the number the
+network will count is how an operator sees that coming, and a post over the
+limit is outlined and summed in the header (`2 of the 3 posts exceed the
+300-grapheme limit.`).
+
+**Markdown is a subset, and it never becomes HTML.** `core/markdown.js` parses
+headings, paragraphs, lists (one level), quotes, fenced code, rules, `**bold**`,
+`_italic_`, `` `code` `` and links into *descriptors* — plain data — and the
+view is the only thing that turns a descriptor into an element. Unknown syntax
+degrades to text. Only `http(s):` and `mailto:` links are openable; anything
+else renders as text with its target shown, so a run's output cannot smuggle
+markup or a script into the page.
+
+## 9. Storage
 
 Three lifetimes, and the workspace is never one of them:
 
@@ -238,7 +311,7 @@ secrets live in the browser: a stale or cleared storage must not be able to
 mislead an operator, and a blocked storage (Safari private mode) must not break
 the app — every read and write is guarded.
 
-## 9. Accessibility and appearance
+## 10. Accessibility and appearance
 
 - Skip link, one `<h1>`, focus moved to the view on navigation, `<main>`
   focusable so the move is announced.
@@ -249,22 +322,22 @@ the app — every read and write is guarded.
   `prefers-color-scheme` by default, `prefers-reduced-motion` honoured.
 - The layout collapses to one column below 40rem.
 
-## 10. Tests
+## 11. Tests
 
 | Layer | Where | What |
 | --- | --- | --- |
 | Go, embedding and serving | `internal/webui/webui_test.go` | hashing, reference rewriting, the shell for every route, immutable assets, real 404s, method handling, no external origin |
 | Go, end to end | `cmd/newsroom/serve_webui_test.go` | the real `serve` command over HTTP: deep links, refresh, asset caching, the token gate |
 | Go, the form schema | `internal/app/readapi_test.go` | the recipe detail the form is built from, including the source policy stance |
-| JavaScript | `internal/webui/webtest/*.test.js` (`make webtest`) | router matching and history, SSE backoff and refcounting, storage guards, the API error envelope, the route table, and one component test per input type (`form.test.js`) |
+| JavaScript | `internal/webui/webtest/*.test.js` (`make webtest`) | router matching and history, SSE backoff and refcounting, storage guards, the API error envelope, the route table, one component test per input type (`form.test.js`), the Markdown subset (`markdown.test.js`), the artifact and thread view models (`artifacts.test.js`) and the run duration helpers (`dom.test.js`) |
 
-## 11. What is still ahead
+## 12. What is still ahead
 
-The shell, the router, the live layer, the read views and the new-run form are
-done. The rest of the write side lands in the remaining epic issues:
+The shell, the router, the live layer, the new-run form, the runs list, the run
+detail and the artifact viewers are done. The rest of the write side lands in
+the remaining epic issues:
 
 | Issue | Adds |
 | --- | --- |
-| #178 | the runs list and detail views fully wired to artifacts |
 | #179 | review and publish (Hugo, Git, Bluesky) |
 | #180 | security hardening (origin checks, rate limits, CSP) |

@@ -59,6 +59,30 @@ type fakeService struct {
 	// the last one repeats (it drives the event stream tests).
 	snapshots []app.RunDetail
 	snapshotN int
+
+	// Artifacts (issue #178).
+	artifactFiles []app.RunArtifactInfo
+	artifactsErr  error
+	artifactID    string
+	artifact      app.RunArtifact
+	artifactKind  string
+	artifactErr   error
+}
+
+func (f *fakeService) RunArtifacts(id string) ([]app.RunArtifactInfo, error) {
+	f.artifactID = id
+	return f.artifactFiles, f.artifactsErr
+}
+
+func (f *fakeService) RunArtifact(id, kind string) (app.RunArtifact, error) {
+	f.artifactID, f.artifactKind = id, kind
+	// The real service resolves kinds through its allowlist and refuses
+	// anything else; the transport tests mirror that, so a kind the app would
+	// never serve cannot be answered here either.
+	if kind != f.artifact.Kind {
+		return app.RunArtifact{}, fmt.Errorf("%w: unknown artifact kind %q", app.ErrArtifactNotFound, kind)
+	}
+	return f.artifact, f.artifactErr
 }
 
 func (f *fakeService) ListRuns(_ context.Context) ([]app.RunInfo, error) { return f.runs, f.runsErr }

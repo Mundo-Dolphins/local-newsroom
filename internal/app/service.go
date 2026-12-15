@@ -278,7 +278,7 @@ type StageInfo struct {
 type ArtifactInfo struct {
 	// Kind classifies the artifact (e.g. rendered, sources, dossier).
 	Kind string
-	// Path is the absolute path of the artifact file.
+	// Path is the artifact's path relative to the run's directory.
 	Path string
 	// Size is the file size in bytes (-1 when unknown, 0 when readable).
 	Size int64

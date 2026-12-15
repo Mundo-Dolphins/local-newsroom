@@ -8,9 +8,11 @@ Updated: 2026-12-15
 This document is the **read API** (issue #174): the data the web UI needs to
 build its screens, including the form schema of every editorial recipe — plus
 the **run lifecycle** (issue #175): starting runs, reading their state and
-following their progress over SSE.
+following their progress over SSE — plus the **run artifacts** (issue #178) the
+viewers read.
 
-The run endpoints are documented in [section 4](#4-run-lifecycle).
+The run endpoints are documented in [section 4](#4-run-lifecycle) and the
+artifact endpoints in [section 5](#5-run-artifacts).
 
 The API is a **thin transport layer** over the same application service the
 CLI and the TUI use (`internal/app`). It contains no pipeline logic and
@@ -34,6 +36,7 @@ internal/webapi  ── serialises app DTOs, maps errors to status codes
 internal/app.Service  ── Info · Profiles · Recipes · Recipe · ValidateRecipeInputs
    │                     ListRuns · RunDetail · StartNewRun · ResumeRun
    │                     RetryStage · Cancel · Done · InFlight
+   │                     RunArtifacts · RunArtifact
    ▼
 internal/recipes.Loader · config chain · profiles walk · run workspace
 ```
@@ -331,7 +334,7 @@ renders as buttons.
   ],
   "warnings": [],
   "errors": [],
-  "artifacts": [ { "kind": "dossier", "path": "/abs/path", "size": 4096 } ],
+  "artifacts": [ { "kind": "dossier", "path": "research/dossier.json", "size": 4096 } ],
   "resumable": true,
   "resume_reason": "",
   "failed_stage": "",
@@ -354,6 +357,9 @@ renders as buttons.
 `stages`, `warnings`, `errors` and `artifacts` are always arrays (never
 `null`), so a client can iterate them without a nil check. `failed_stage` is
 the stage whose failure stops a `failed` run — the one `POST …/retry` takes.
+An artifact `path` is **relative to the run's directory** and `size` is `-1`
+when the file is not on disk; the workspace's own absolute location is never
+part of the response.
 
 ### `POST /api/v1/runs/{id}/resume`
 
@@ -414,7 +420,62 @@ data: {"status":"succeeded","resumable":false}
 The stream is **read-only**: closing the browser tab never cancels the run.
 Cancellation is only ever an explicit `POST …/cancel`.
 
-## 5. CLI parity
+## 5. Run artifacts
+
+A run leaves files in its own directory; these two endpoints are how a client
+reads them. The run's directory is the only thing either endpoint can reach.
+
+### `GET /api/v1/runs/{id}/artifacts`
+
+What the run produced, in a fixed order, each entry saying whether the file is
+there:
+
+```json
+{
+  "id": "run-…",
+  "files": [
+    { "kind": "article", "name": "Article", "path": "output/article.md",
+      "media_type": "text/markdown", "size": 4821, "present": true },
+    { "kind": "thread", "name": "Thread", "path": "output/thread.txt",
+      "media_type": "text/plain", "size": -1, "present": false }
+  ]
+}
+```
+
+`present` files come first, in the allowlist's order. `size` is `-1` for an
+artifact that is not on disk, and `path` is always run-relative. An unknown run
+is **404**.
+
+### `GET /api/v1/runs/{id}/artifacts/{kind}`
+
+One artifact, addressed by **kind** — never by path. The client cannot ask the
+server for a file; `kind` selects a location the server itself chose.
+
+| Response | When |
+| --- | --- |
+| **200** `{"kind","path","media_type","size","content"}` | inline; `content` is the file as text |
+| **200** with the file's own bytes and `Content-Disposition: attachment` | with `?download=1` |
+| **404** `not_found` | the kind is not viewable, the file is absent, or the resolved path is not inside the run |
+| **413** `too_large` | the file is larger than 4 MiB (use `?download=1`) |
+
+The kind allowlist is: `article`, `thread`, `review`, `sources`, `fetch`,
+`documents`, `research`, `dossier`, `verification`, `editorial`,
+`content_plan`, `final_check`.
+
+Two rules make the confinement explicit:
+
+- **One kind, one location.** The request names a kind; the server maps it to
+  the run-relative path (`output/article.md`, `review.md`, …). A traversal
+  string is not a kind: it is not on the list, so it is a 404.
+- **One run, one directory.** The kind's path is resolved against the run's
+  directory *before* anything is read, and the resolved path — symlinks
+  included — must still be inside it. A symlink planted inside a run that
+  points outside is a 404, not a read.
+
+`content` is capped at 4 MiB because it is read into memory to be served
+inline; a larger artifact is still downloadable.
+
+## 6. CLI parity
 
 `newsroom recipes show <id> --json` prints **exactly** the object
 `GET /api/v1/recipes/{id}` returns, built by the same
@@ -425,13 +486,12 @@ and the API cannot drift apart.
 newsroom recipes show week-recap --profile-root ./profiles --author ana --json
 ```
 
-## 6. Not yet implemented
+## 7. Not yet implemented
 
 The write side of the epic lands in the following issues and is deliberately
 absent here:
 
 | Issue | Adds |
 | --- | --- |
-| #178 | runs list, run detail and artifact viewers |
 | #179 | review and publish (Hugo, Git, Bluesky) |
 | #180 | security hardening (origin checks, rate limits, CSP) |

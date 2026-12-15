@@ -199,8 +199,10 @@ func TestTuiDTOMapping(t *testing.T) {
 		t.Fatalf("artifacts = %v, want 1", d.Artifacts)
 	}
 	art := d.Artifacts[0]
-	if !filepath.IsAbs(art.Path) || !strings.HasSuffix(art.Path, "artifacts/story.md") {
-		t.Errorf("artifact path = %q, want an absolute path in the run dir", art.Path)
+	// The path is the run-relative one (issue #178): a view of the run has no
+	// use for the workspace's absolute location, and must not learn it.
+	if filepath.IsAbs(art.Path) || art.Path != "artifacts/story.md" {
+		t.Errorf("artifact path = %q, want the run-relative path", art.Path)
 	}
 	if art.Size <= 0 {
 		t.Errorf("artifact size = %d, want the on-disk size", art.Size)

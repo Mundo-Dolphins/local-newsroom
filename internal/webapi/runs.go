@@ -166,11 +166,7 @@ func (s *server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.listRuns(w, r)
 	default:
-		writeError(w, &apiError{
-			status: http.StatusMethodNotAllowed,
-			code:   codeMethodNotAllowed,
-			err:    fmt.Errorf("%s is not allowed on %s", r.Method, APIVersion+"/runs"),
-		})
+		writeMethodNotAllowed(w, r, APIVersion+"/runs")
 	}
 }
 

@@ -119,3 +119,23 @@ export function when(value) {
   if (Number.isNaN(date.getTime())) return String(value);
   return date.toLocaleString();
 }
+
+/**
+ * How long a run has been going: from its start to its finish, or until now
+ * while it runs. "" when the run has no start.
+ */
+export function runDuration(run) {
+  if (!run || !run.started_at) return "";
+  const start = Date.parse(run.started_at);
+  if (Number.isNaN(start)) return "";
+  // Timestamps arrive as strings; a run that is still going has no finish, so
+  // "how long" means "so far".
+  const finished = run.finished_at ? Date.parse(run.finished_at) : NaN;
+  const end = Number.isFinite(finished)
+    ? finished
+    : run.status === "running"
+      ? Date.now()
+      : Date.parse(run.updated_at);
+  if (!Number.isFinite(end)) return "";
+  return duration(end - start);
+}
