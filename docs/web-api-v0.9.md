@@ -62,7 +62,7 @@ newsroom serve --addr 127.0.0.1:8787
 | --- | --- | --- | --- |
 | `--addr` | `server.addr` | `127.0.0.1:8787` | listen address |
 | `--workspace` | — | `default` | workspace name |
-| `--workspace-root` | — | `~/.newsroom` | where runs are stored |
+| `--workspace-root` | — | `.newsroom` | where runs are stored |
 | `--allow-remote` | — | off | required to bind a non-loopback address |
 | `--allowed-host` | — | — | extra `Host` the server answers; repeatable |
 
@@ -679,8 +679,10 @@ and the API cannot drift apart.
 newsroom recipes show week-recap --profile-root ./profiles --author ana --json
 ```
 
-## 9. Not yet implemented
+## 9. What closed the epic
 
-| Issue | Adds |
-| --- | --- |
-| #181 | documentation, the `make` target and the end-to-end suite |
+Nothing is outstanding for the v0.9 epic. Issue #181 closed it with the
+operator guide ([`web-ui.md`](web-ui.md)), the `make serve` target and the
+offline end-to-end suite (`TestE2E_v09_WebUIFromRecipeFormToRenderedArticle`),
+which drives the real `serve` command from the recipe form to a rendered
+article with no network and no LLM.

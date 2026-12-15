@@ -2,11 +2,11 @@
 
 Version: v0.5 (first usable release)
 Status: Operator guide
-Related: [`contracts-v0.5.md`](contracts-v0.5.md) · [`tui-v0.5.md`](tui-v0.5.md) · [`review-bundle-v0.5.md`](review-bundle-v0.5.md) · [`examples/newsroom.example.yaml`](../examples/newsroom.example.yaml)
+Related: [`contracts-v0.5.md`](contracts-v0.5.md) · [`tui-v0.5.md`](tui-v0.5.md) · [`review-bundle-v0.5.md`](review-bundle-v0.5.md) · [`web-ui.md`](web-ui.md) · [`examples/newsroom.example.yaml`](../examples/newsroom.example.yaml)
 
 This is the operator's path from a fresh machine to a finished, reviewed
 article — with the Mac Studio running oMLX, a Raspberry Pi running SearXNG,
-and the `newsroom` CLI (or its TUI) doing the work. Every step below is what
+and the `newsroom` CLI (its TUI or its embedded web UI) doing the work. Every step below is what
 you actually type; hostnames, ports, model names and paths are
 **placeholders** — replace them with your own.
 
@@ -169,7 +169,7 @@ newsroom --config /data/newsroom/project.yaml run --topic "..."
 
 If a stage fails, the command exits non-zero, the run is recorded `failed`
 with the failing stage marked, and the error points you at the resume command
-(step 8).
+(step 9).
 
 ## 6. Launch a run from the TUI
 
@@ -191,7 +191,38 @@ The header shows the resolved LLM and search endpoints, so you see before
 you start which oMLX and SearXNG the run will hit. The TUI needs an
 interactive terminal; for scripts and cron, use `newsroom run`.
 
-## 7. Review the output
+## 7. Launch a run from the web UI
+
+```bash
+make serve                          # build dist/newsroom and start it
+newsroom serve                      # or from an installed binary
+```
+
+Open <http://127.0.0.1:8787/>: the interface is embedded in the binary, so
+there is no second process and nothing to install. The new-run page is the
+same wizard the TUI walks — topic, profile, format, sources, URLs — plus the
+**recipe picker**, which builds its own fields from the recipe's input schema,
+so a recurring format is a form instead of a command line you have to
+remember:
+
+- pick a **recipe** and its inputs appear, each with the bounds and choices the
+  recipe declares;
+- leave the **topic** empty when the recipe names the run itself — the derived
+  topic is shown before you commit;
+- **Start run** validates the inputs against the server and only then creates
+  the run;
+- the run detail page follows the stage timeline live, and `/runs/<id>/review`
+  carries the verdict, the review bundle and the publish flow (dry run, then
+  confirm).
+
+A run started here produces the same manifest, the same `review.md` and the
+same recovery path as `newsroom run`.
+
+Full operator guide — setup, flags, the security model, troubleshooting
+(including the macOS Local Network permission behind LAN LLM/search hosts):
+[`web-ui.md`](web-ui.md).
+
+## 8. Review the output
 
 Open two files in the run directory:
 
@@ -215,7 +246,7 @@ record — read it top to bottom:
 Read the **final check verdict** first: `pass` means the output is ready to
 use as rendered; `review` means it is defensible but carries flagged
 statements; `fail` means do not use it as-is (fix the claims and resume —
-step 8). Then skim the unresolved/contradicted claims — they tell you what
+step 9). Then skim the unresolved/contradicted claims — they tell you what
 the story *cannot* currently claim.
 
 To re-print the bundle for any run (it refreshes `review.md` deterministically):
@@ -224,7 +255,7 @@ To re-print the bundle for any run (it refreshes `review.md` deterministically):
 newsroom review run-… --workspace-root /data/newsroom
 ```
 
-## 8. Resume or retry a failed run
+## 9. Resume or retry a failed run
 
 Everything a run did is on disk, so recovery is a command, not a
 re-investigation:
@@ -267,6 +298,7 @@ interrupted stage.
 | New thread | `newsroom run --topic "…" --format thread --profile javi` |
 | From known URLs | `newsroom run --topic "…" --url https://… --url https://…` |
 | TUI | `newsroom tui --workspace-root /data/newsroom` |
+| Web UI | `make serve`, then <http://127.0.0.1:8787/> |
 | Read results | `newsroom review <run-id>` (or open `review.md`) |
 | Fail/interrupted | `newsroom run --resume <run-id>` |
 | Archive a doc | `newsroom archive add --url https://…` |
