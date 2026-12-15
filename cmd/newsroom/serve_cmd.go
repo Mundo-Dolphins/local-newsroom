@@ -1,0 +1,237 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
+)
+
+// serveCmd is the "newsroom serve" subcommand (issue #173): the
+// long-running local HTTP host for the web UI. It runs the shared,
+// UI-agnostic application service (internal/app) behind an HTTP surface —
+// the same service the TUI drives — and adds no pipeline logic of its own.
+var serveCmd = &cobra.Command{
+	Use:   "serve",
+	Short: "Start the local HTTP server (host for the web UI)",
+	Long: `Start the newsroom HTTP server: the long-running local host for the web UI.
+
+The server binds to the loopback interface by default (127.0.0.1:8787).
+A non-loopback address requires --allow-remote and a token configured as an
+environment reference (server.token: {env: NEWSROOM_WEB_TOKEN}); a literal
+secret in the config file is rejected at load time, and the token never
+appears in logs.
+
+On SIGINT/SIGTERM the server shuts down gracefully and stops any in-flight
+run, recording it as cancelled (resumable) — the same semantics the TUI
+applies when it quits.`,
+	Example: `  newsroom serve
+  newsroom serve --addr 127.0.0.1:9000 --workspace main`,
+	RunE: doServe,
+}
+
+// serveFlags holds the flags for the serve command.
+type serveFlags struct {
+	addr        string
+	workspace   string
+	root        string
+	allowRemote bool
+}
+
+// sf are the serve command flags.
+var sf serveFlags
+
+const (
+	// serveShutdownGrace bounds the HTTP shutdown (and the in-flight run
+	// drain) after a shutdown signal.
+	serveShutdownGrace = 10 * time.Second
+	// serveReadHeaderTimeout bounds how long a client may take to send its
+	// request headers, so slowloris-style connections cannot pile up.
+	serveReadHeaderTimeout = 10 * time.Second
+)
+
+func init() {
+	f := serveCmd.Flags()
+	f.StringVar(&sf.addr, "addr", "", "listen address (default: server.addr, then 127.0.0.1:8787)")
+	f.StringVar(&sf.workspace, "workspace", "default", "workspace name the served runs belong to")
+	f.StringVar(&sf.root, "workspace-root", ".newsroom", "workspace root directory")
+	f.BoolVar(&sf.allowRemote, "allow-remote", false, "allow binding a non-loopback address (also requires server.token)")
+	rootCmd.AddCommand(serveCmd)
+}
+
+// doServe starts the server and blocks until a shutdown signal.
+func doServe(cmd *cobra.Command, _ []string) error {
+	addr, token, a, err := serveSetup(cmd)
+	if err != nil {
+		return err
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %s", addr, run.RedactSecrets(err.Error()))
+	}
+
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	out := cmd.OutOrStdout()
+	_, _ = fmt.Fprintf(out, "newsroom serve: listening on http://%s (workspace %q)\n", ln.Addr(), sf.workspace)
+	if err := serveUntilSignal(ctx, ln, serveHandler(a, token), a, cmd.ErrOrStderr()); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(out, "newsroom serve: stopped")
+	return nil
+}
+
+// serveSetup resolves the listen address and the bearer token through the
+// same configuration chain as every other command, enforces the bind policy,
+// and builds the shared application service. It returns the resolved address
+// and token plus the service the HTTP surface drives.
+func serveSetup(cmd *cobra.Command) (addr, token string, a *app.App, err error) {
+	addr, _, err = appConfig.Resolve(config.SettingServerAddr, flagOverride(cmd, "addr"))
+	if err != nil {
+		return "", "", nil, fmt.Errorf("resolving server.addr: %w", err)
+	}
+	token, _, err = appConfig.Resolve(config.SettingServerToken, config.Override{})
+	if err != nil {
+		return "", "", nil, fmt.Errorf("resolving server.token: %w", err)
+	}
+	if err := validateServePolicy(addr, sf.allowRemote, token != ""); err != nil {
+		return "", "", nil, err
+	}
+	a, err = app.New(app.Options{
+		Config:        appConfig,
+		WorkspaceRoot: sf.root,
+		WorkspaceName: sf.workspace,
+	})
+	if err != nil {
+		return "", "", nil, err
+	}
+	return addr, token, a, nil
+}
+
+// validateServePolicy enforces the bind policy: loopback binds always; a
+// non-loopback address requires --allow-remote and a configured token.
+func validateServePolicy(addr string, allowRemote, hasToken bool) error {
+	if isLoopbackAddr(addr) {
+		return nil
+	}
+	if !allowRemote {
+		return fmt.Errorf("%s is not a loopback address: pass --allow-remote (and configure server.token) to bind it", addr)
+	}
+	if !hasToken {
+		return fmt.Errorf("%s is a non-loopback address: binding it requires a token (server.token: {env: NEWSROOM_WEB_TOKEN})", addr)
+	}
+	return nil
+}
+
+// isLoopbackAddr reports whether the listen address binds only the loopback
+// interface. An empty host binds every interface, so it is NOT loopback.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return false // all interfaces
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// serveHandler builds the HTTP surface. Today it is /healthz (and whatever
+// the read/run APIs add on top); when a token is configured every path
+// except /healthz requires the bearer token.
+func serveHandler(a *app.App, token string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	})
+	if token == "" {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		if !serveAuthorized(r, token) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="newsroom"`)
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// serveAuthorized reports whether the request carries the configured bearer
+// token. The comparison is constant time so a wrong token cannot be
+// discovered by measuring the response.
+func serveAuthorized(r *http.Request, token string) bool {
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+}
+
+// serveUntilSignal serves handler on ln until ctx is cancelled, then drains
+// HTTP connections and stops any in-flight run — recording it as cancelled
+// and resumable, exactly like the TUI does on quit. Serve errors that are
+// not shutdowns are reported to errW (redacted, never with the request body
+// or credentials).
+func serveUntilSignal(ctx context.Context, ln net.Listener, handler http.Handler, a *app.App, errW io.Writer) error {
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: serveReadHeaderTimeout,
+	}
+	served := make(chan error, 1)
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			served <- fmt.Errorf("http server: %s", run.RedactSecrets(err.Error()))
+			return
+		}
+		served <- nil
+	}()
+
+	<-ctx.Done()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), serveShutdownGrace)
+	defer cancel()
+	shutdownErr := srv.Shutdown(shutdownCtx)
+
+	// Stop any in-flight run and give it the same bounded grace period the
+	// TUI applies on quit: the run is recorded as cancelled and stays
+	// resumable.
+	a.WaitInFlight()
+
+	// Report whichever came first: a serve failure, or the shutdown error.
+	if err := <-served; err != nil {
+		_, _ = fmt.Fprintln(errW, "warning:", err)
+	}
+	if shutdownErr != nil {
+		_, _ = fmt.Fprintf(errW, "warning: HTTP shutdown: %s\n", run.RedactSecrets(shutdownErr.Error()))
+		return shutdownErr
+	}
+	return nil
+}

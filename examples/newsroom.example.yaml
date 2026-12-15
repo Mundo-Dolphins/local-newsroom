@@ -138,3 +138,14 @@ defaults:
   tone: neutral          # neutral | urgent | analytical
   # temperature: 0.3
   # max_tokens: 20000
+
+# ---------------------------------------------------------------------------
+# Server: `newsroom serve`, the local HTTP host for the web UI (v0.9).
+# The server binds to the loopback interface by default; a non-loopback
+# address requires `newsroom serve --allow-remote` and a token reference
+# (the token itself lives only in the environment).
+# ---------------------------------------------------------------------------
+# server:
+#   addr: 127.0.0.1:8787        # or: NEWSROOM_SERVER_ADDR
+#   token:                      # required for remote binds; env reference only
+#     env: NEWSROOM_WEB_TOKEN

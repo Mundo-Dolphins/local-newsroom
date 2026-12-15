@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
@@ -59,6 +60,8 @@ const (
 	SettingTemperature          = "defaults.temperature"
 	SettingMaxTokens            = "defaults.max_tokens"
 	SettingTone                 = "defaults.tone"
+	SettingServerAddr           = "server.addr"
+	SettingServerToken          = "server.token"
 )
 
 // Setting classifies one configuration value: its canonical name, the
@@ -189,6 +192,26 @@ func validatePathNoTraversal(raw string) error {
 		if segment == ".." {
 			return fmt.Errorf("%q must not contain '..' path segments", raw)
 		}
+	}
+	return nil
+}
+
+// validateAddr accepts a "host:port" listen address. The host may be empty
+// (all interfaces) or an IPv4/IPv6 literal or name; only the port form is
+// enforced here — the interface policy (loopback by default) is enforced by
+// the serve command. Bracketed IPv6 hosts ("[::1]:8787") are parsed with
+// net.SplitHostPort so they are not mistaken for a missing port.
+func validateAddr(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	_, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		return fmt.Errorf("%q must be a host:port address (e.g. 127.0.0.1:8787)", raw)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("%q has an invalid port", raw)
 	}
 	return nil
 }
@@ -533,6 +556,22 @@ var Settings = []Setting{
 		kind:     kindString,
 		validate: validateAny,
 		file:     func(f File) (string, bool) { return str(f.Defaults.Tone) },
+	},
+	{
+		Name:     SettingServerAddr,
+		EnvVar:   "NEWSROOM_SERVER_ADDR",
+		Default:  "127.0.0.1:8787",
+		kind:     kindString,
+		validate: validateAddr,
+		file:     func(f File) (string, bool) { return str(f.Server.Addr) },
+	},
+	{
+		Name:     SettingServerToken,
+		EnvVar:   "NEWSROOM_WEB_TOKEN",
+		Secret:   true,
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return apiKeyEnv(f.Server.Token) },
 	},
 }
 
