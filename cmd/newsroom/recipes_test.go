@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/orchestrator"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
@@ -432,4 +434,109 @@ func TestRunRecipeResumeTampered(t *testing.T) {
 			t.Errorf("unexpected error: %v", err)
 		}
 	})
+}
+
+// TestRecipesShowJSON is the CLI parity requirement of issue #174:
+// `newsroom recipes show --json` returns the same form schema the read API
+// serves at GET /api/v1/recipes/{id}, so the newsroom-profiles CI (and any
+// other consumer) can rely on one shape.
+func TestRecipesShowJSON(t *testing.T) {
+	setHermeticEnv(t)
+	root := recipeFixtureTree(t, t.TempDir())
+
+	out := captureStdout(t, func() {
+		if err := runCommand(t, "recipes", "show", "afc-east-weekly", "--profile-root", root, "--author", "javi", "--json"); err != nil {
+			t.Fatalf("recipes show --json: %v", err)
+		}
+	})
+
+	// The output is exactly one JSON object (no YAML header comment).
+	if strings.HasPrefix(strings.TrimSpace(out), "#") {
+		t.Errorf("expected pure JSON, got:\n%s", out)
+	}
+	var schema struct {
+		ID           string           `json:"id"`
+		Title        string           `json:"title"`
+		Version      string           `json:"version"`
+		Description  string           `json:"description"`
+		OutputFormat string           `json:"output_format"`
+		FormatLocked bool             `json:"format_locked"`
+		Author       string           `json:"author"`
+		Hash         string           `json:"hash"`
+		Layers       []string         `json:"layers"`
+		Topic        string           `json:"topic_template"`
+		Derivation   string           `json:"topic_derivation"`
+		Inputs       []map[string]any `json:"inputs"`
+	}
+	if err := json.Unmarshal([]byte(out), &schema); err != nil {
+		t.Fatalf("decoding the schema (%s): %v", out, err)
+	}
+	if schema.ID != "afc-east-weekly" || schema.Title != "AFC East Weekly" {
+		t.Errorf("identity = %+v", schema)
+	}
+	if schema.Version != "1.1.0" {
+		t.Errorf("Version = %q, want the author layer's 1.1.0", schema.Version)
+	}
+	if schema.OutputFormat != "article" || !schema.FormatLocked {
+		t.Errorf("format = %q/%v, want article/true", schema.OutputFormat, schema.FormatLocked)
+	}
+	if schema.Author != "javi" || schema.Hash == "" || len(schema.Layers) != 2 {
+		t.Errorf("provenance = %+v", schema)
+	}
+	if schema.Topic != "AFC East Weekly" || schema.Derivation == "" {
+		t.Errorf("topic = %+v", schema)
+	}
+	if len(schema.Inputs) != 1 {
+		t.Fatalf("Inputs = %+v, want the merged week input", schema.Inputs)
+	}
+	in := schema.Inputs[0]
+	if in["name"] != "week" || in["type"] != "int" || in["required"] != true {
+		t.Errorf("input = %+v", in)
+	}
+	if in["min"] != float64(1) || in["max"] != float64(17) {
+		t.Errorf("input bounds = %+v, want 1..17", in)
+	}
+	if in["description"] != "The NFL week number." {
+		t.Errorf("input description = %v", in["description"])
+	}
+
+	// The same object the HTTP read API serves for the same recipe.
+	apiSchema, err := appRecipeSchemaForTest(t, root, "javi", "afc-east-weekly")
+	if err != nil {
+		t.Fatalf("building the API schema: %v", err)
+	}
+	apiJSON, err := json.MarshalIndent(apiSchema, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cliMap, apiMap map[string]any
+	if err := json.Unmarshal([]byte(out), &cliMap); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(apiJSON, &apiMap); err != nil {
+		t.Fatal(err)
+	}
+	cliBytes, _ := json.Marshal(cliMap)
+	apiBytes, _ := json.Marshal(apiMap)
+	if string(cliBytes) != string(apiBytes) {
+		t.Errorf("CLI and API schemas differ:\nCLI: %s\nAPI: %s", cliBytes, apiBytes)
+	}
+}
+
+// appRecipeSchemaForTest builds the schema the read API serves for a recipe,
+// through the real application service — the parity reference for
+// TestRecipesShowJSON.
+func appRecipeSchemaForTest(t *testing.T, root, profile, id string) (app.RecipeDetail, error) {
+	t.Helper()
+	a, err := app.New(app.Options{
+		Config:        config.New(nil, ""),
+		WorkspaceRoot: t.TempDir(),
+		Overrides: map[string]config.Override{
+			config.SettingProfilesRoot: config.FromFlag(root, true),
+		},
+	})
+	if err != nil {
+		return app.RecipeDetail{}, err
+	}
+	return a.Recipe(id, profile)
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/webapi"
 )
 
 // serveCmd is the "newsroom serve" subcommand (issue #173): the
@@ -157,9 +158,9 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// serveHandler builds the HTTP surface. Today it is /healthz (and whatever
-// the read/run APIs add on top); when a token is configured every path
-// except /healthz requires the bearer token.
+// serveHandler builds the HTTP surface: /healthz plus the /api/v1 read API
+// (issue #174); when a token is configured every path except /healthz
+// requires the bearer token.
 func serveHandler(a *app.App, token string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -167,6 +168,7 @@ func serveHandler(a *app.App, token string) http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
+	webapi.Mount(mux, a)
 	if token == "" {
 		return mux
 	}
@@ -194,6 +196,9 @@ func serveAuthorized(r *http.Request, token string) bool {
 	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 }
+
+// The application service satisfies the read API's narrow interface.
+var _ webapi.Service = (*app.App)(nil)
 
 // serveUntilSignal serves handler on ln until ctx is cancelled, then drains
 // HTTP connections and stops any in-flight run — recording it as cancelled
