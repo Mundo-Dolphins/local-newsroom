@@ -112,6 +112,9 @@ type File struct {
 	// Defaults holds global fallbacks for generation parameters shared by
 	// the write, verify, final-check, and research stages.
 	Defaults DefaultsSection `yaml:"defaults"`
+	// Server configures `newsroom serve`, the local HTTP host for the web
+	// UI (issue #173).
+	Server ServerSection `yaml:"server"`
 }
 
 // LLMSection configures the LLM endpoint.
@@ -272,6 +275,17 @@ type DefaultsSection struct { // Language is the output language (e.g. "en", "es
 	MaxTokens *int `yaml:"max_tokens"`
 	// Tone is the default writing tone.
 	Tone *string `yaml:"tone"`
+}
+
+// ServerSection configures the `newsroom serve` HTTP server (issue #173).
+type ServerSection struct {
+	// Addr is the listen address ("host:port"); the built-in default binds
+	// to the loopback interface only.
+	Addr *string `yaml:"addr"`
+	// Token references the environment variable holding the bearer token a
+	// remote client must present. Like every secret it is an environment
+	// reference only, never a literal.
+	Token *APIKey `yaml:"token"`
 }
 
 // APIKey is a credential reference for a secret setting.
