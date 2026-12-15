@@ -55,6 +55,11 @@ const (
 	// approved by other means and the operator recorded it).
 	ApprovalMethodManual ApprovalMethod = "manual"
 
+	// ApprovalMethodWeb means the approval was given in the local web UI
+	// (issue #179): the same deliberate confirmation as the terminal, on a
+	// surface the audit record should be able to tell apart.
+	ApprovalMethodWeb ApprovalMethod = "web"
+
 	// ApprovalMethodCustom marks a non-standard approval surface.
 	ApprovalMethodCustom ApprovalMethod = "custom"
 )
@@ -63,6 +68,7 @@ const (
 var AllApprovalMethods = []ApprovalMethod{
 	ApprovalMethodCLI,
 	ApprovalMethodTUI,
+	ApprovalMethodWeb,
 	ApprovalMethodManual,
 	ApprovalMethodCustom,
 }

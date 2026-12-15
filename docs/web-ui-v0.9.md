@@ -10,7 +10,7 @@ Node process and nothing to install.
 
 This document records the two decisions the ticket asked to be written down —
 the **stack** and the **build process** — plus the route table, the caching
-contract and the views.
+contract, the views and the review/publish flow.
 
 Related documents:
 
@@ -133,7 +133,7 @@ refreshing it, sharing it or opening it in a new tab all work.
 | `/runs/new` | new run | accepts `?recipe=<id>&profile=<spec>`; the form is built from the recipe's input schema (§6) |
 | `/runs` | runs list | the status filter is in the URL; follows the in-flight run over SSE (§8) |
 | `/runs/:id` | run detail | stage timeline, logs, metrics, and the controls the run authorises (§8) |
-| `/runs/:id/review` | review | the review and publish flow lands in #179 |
+| `/runs/:id/review` | review | the verdict, the bundle, the publication picture and the approve/reject decision (§9) |
 | `/runs/:id/artifacts/:kind` | artifact viewer | `all` lists every artifact of the run (§8) |
 | anything else | not found | rendered **inside the shell**, never a blank page |
 
@@ -296,7 +296,79 @@ degrades to text. Only `http(s):` and `mailto:` links are openable; anything
 else renders as text with its target shown, so a run's output cannot smuggle
 markup or a script into the page.
 
-## 9. Storage
+## 9. Review and publish
+
+`/runs/:id/review` is the one screen where a decision is taken, so it shows the
+whole picture before anything is asked for, and it asks **twice**.
+
+### What the page shows
+
+| Panel | What is in it |
+| --- | --- |
+| **Review verdict** | the run's status, the readiness verdict and its reason, the final check, findings, the quality score, and the warnings and errors of the bundle |
+| **review.md** | the bundle itself, rendered inline by the same Markdown viewer, through the artifact route |
+| **Publication** | the preset and its hash, whether the run is ready, the approval record, and one block per destination: the file it will write, the site, the digest, the rehearsal result and the receipts of the cycle that ran |
+| **Decision** | the actions the server says are available, and the note that goes on record with them |
+
+The verdict is the **same verdict** `review.Build` and `review.Readiness`
+compute for the gate and the CLI: the page projects it, it does not
+reimplement it. A run that is not ready shows *why* — what is missing, what
+failed — and the buttons for publishing are **absent**, not disabled.
+
+### Dry run first, then confirm
+
+Publishing happens in three deliberate steps, and only the last one touches
+anything outside the machine:
+
+1. **Dry run** — `GET …/publication?preview=1`. The engine rehearses every
+   target: build, digest, plan, and each adapter's own dry-run check. The page
+   reports what *would* be written and whether each target passed. Nothing is
+   sent.
+2. **Choose** — `Approve & publish`, `Reject`, `Resume`, or `Cancel`. Choosing
+   approve does not publish: the page **re-rehearses** and opens a confirmation
+   panel that lists, per destination, the exact file, site, digest, branch or
+   handle and the text of every post — what the operator is about to sign.
+3. **Publish** — `POST …/publication/approve` with `{"confirm":true}` and the
+   note. This records the approval (bound to the digest that was rehearsed,
+   attributed to the `web` surface) and starts the cycle.
+
+The confirmation panel is the *only* thing that posts. A note-only body, an
+empty body or `{"confirm":false}` is refused by the API, so a stray Enter or a
+replayed request cannot publish anything.
+
+**Reject is an act, not the absence of one.** It withdraws every approval the
+run holds and records the note as the reason, so the run cannot be published
+later from a stale approval. It never publishes anything.
+
+### Receipts
+
+Once a cycle has run, its receipts are on the page: the commit SHA for a git
+destination, the post AT URIs for Bluesky, and per-target status. They come
+from the engine's own records — the same ones `newsroom publish --status` and
+the TUI show — and survive a page reload, because they are read from the API
+and never kept in the browser.
+
+### Credentials never enter the page
+
+There is no field anywhere in the review screen that accepts a token, a
+password or a URL with credentials. The preset's targets are shown by their
+*display* facts (file, site, branch, account, post count); the secrets stay in
+the environment the server was started from. A credential-bearing value is
+filtered by the engine before it reaches the page, exactly as it is for the CLI
+and the TUI.
+
+### Rules worth testing
+
+`core/publication.js` holds the page's rules without touching the DOM — which
+actions exist, what the confirmation must list, how a note is bounded, which
+artifact kind a plan points at — so they are tested directly. The two that
+matter most:
+
+- an action the server did not offer is **absent**; the page never invents a
+  button and then disables it;
+- the confirmation lists **what will be written and posted**, never a guess.
+
+## 10. Storage
 
 Three lifetimes, and the workspace is never one of them:
 
@@ -311,7 +383,7 @@ secrets live in the browser: a stale or cleared storage must not be able to
 mislead an operator, and a blocked storage (Safari private mode) must not break
 the app — every read and write is guarded.
 
-## 10. Accessibility and appearance
+## 11. Accessibility and appearance
 
 - Skip link, one `<h1>`, focus moved to the view on navigation, `<main>`
   focusable so the move is announced.
@@ -322,22 +394,24 @@ the app — every read and write is guarded.
   `prefers-color-scheme` by default, `prefers-reduced-motion` honoured.
 - The layout collapses to one column below 40rem.
 
-## 11. Tests
+## 12. Tests
 
 | Layer | Where | What |
 | --- | --- | --- |
 | Go, embedding and serving | `internal/webui/webui_test.go` | hashing, reference rewriting, the shell for every route, immutable assets, real 404s, method handling, no external origin |
 | Go, end to end | `cmd/newsroom/serve_webui_test.go` | the real `serve` command over HTTP: deep links, refresh, asset caching, the token gate |
 | Go, the form schema | `internal/app/readapi_test.go` | the recipe detail the form is built from, including the source policy stance |
-| JavaScript | `internal/webui/webtest/*.test.js` (`make webtest`) | router matching and history, SSE backoff and refcounting, storage guards, the API error envelope, the route table, one component test per input type (`form.test.js`), the Markdown subset (`markdown.test.js`), the artifact and thread view models (`artifacts.test.js`) and the run duration helpers (`dom.test.js`) |
+| Go, review and publication | `internal/webapi/publication_test.go`, `cmd/newsroom/serve_publication_test.go`, `internal/app/review_verdict_test.go` | the verdict the page is built from, the dry-run rehearsal, the explicit confirmation, rejection, the receipts, and a cross-origin approval refused end to end |
+| JavaScript | `internal/webui/webtest/*.test.js` (`make webtest`) | router matching and history, SSE backoff and refcounting, storage guards, the API error envelope, the route table, one component test per input type (`form.test.js`), the Markdown subset (`markdown.test.js`), the artifact and thread view models (`artifacts.test.js`), the run duration helpers (`dom.test.js`) and the publication rules (`publication.test.js`) |
 
-## 12. What is still ahead
+## 13. What is still ahead
 
 The shell, the router, the live layer, the new-run form, the runs list, the run
-detail and the artifact viewers are done. The rest of the write side lands in
-the remaining epic issues:
+detail, the artifact viewers and the review/publish flow are done. What is left
+of the epic is hardening and documentation:
 
 | Issue | Adds |
 | --- | --- |
-| #179 | review and publish (Hugo, Git, Bluesky) |
+| #180 | hardening: rate limits, audit trail, the security review |
+| #181 | documentation, the `make` target and the end-to-end suite |
 | #180 | security hardening (origin checks, rate limits, CSP) |

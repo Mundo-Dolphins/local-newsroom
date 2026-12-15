@@ -241,6 +241,18 @@ a {
   color: var(--muted);
 }
 
+/* The review page's own states: a run that is not ready, and the warning
+   lines a reviewer must read before approving (issue #179). */
+.badge-warning {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.badge-revoked,
+.badge-stale {
+  color: var(--muted);
+}
+
 .message {
   margin: 0.5rem 0;
 }
@@ -251,6 +263,15 @@ a {
 
 .message-info {
   color: var(--muted);
+}
+
+.message-warning {
+  color: var(--warn);
+}
+
+/* The review bundle inline on the review page. */
+.review-bundle {
+  max-width: 70ch;
 }
 
 .warnings li {

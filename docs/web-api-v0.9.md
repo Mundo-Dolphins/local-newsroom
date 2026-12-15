@@ -9,10 +9,13 @@ This document is the **read API** (issue #174): the data the web UI needs to
 build its screens, including the form schema of every editorial recipe — plus
 the **run lifecycle** (issue #175): starting runs, reading their state and
 following their progress over SSE — plus the **run artifacts** (issue #178) the
-viewers read.
+viewers read — plus **review and publication** (issue #179): the verdict a
+human approves, and the act of publishing through the same services the CLI
+and the TUI use.
 
-The run endpoints are documented in [section 4](#4-run-lifecycle) and the
-artifact endpoints in [section 5](#5-run-artifacts).
+The run endpoints are documented in [section 4](#4-run-lifecycle), the artifact
+endpoints in [section 5](#5-run-artifacts) and the review/publication
+endpoints in [section 6](#6-review-and-publication).
 
 The API is a **thin transport layer** over the same application service the
 CLI and the TUI use (`internal/app`). It contains no pipeline logic and
@@ -36,7 +39,12 @@ internal/webapi  ── serialises app DTOs, maps errors to status codes
 internal/app.Service  ── Info · Profiles · Recipes · Recipe · ValidateRecipeInputs
    │                     ListRuns · RunDetail · StartNewRun · ResumeRun
    │                     RetryStage · Cancel · Done · InFlight
-   │                     RunArtifacts · RunArtifact
+   │                     RunArtifacts · RunArtifact · Review
+   │
+   │  publication (cmd/newsroom, over the session the TUI shares)
+   │  PublicationState · ApprovePublication · RejectPublication
+   │  ResumePublication · CancelPublication
+   │        └─ internal/publish · internal/hugo · internal/gitpub · internal/bluesky
    ▼
 internal/recipes.Loader · config chain · profiles walk · run workspace
 ```
@@ -77,11 +85,13 @@ Every API response carries `Content-Type: application/json`,
 
   | Status | `code` | When |
   | --- | --- | --- |
-  | 400 | `bad_request` | malformed request: bad recipe or run id, malformed JSON body |
+  | 400 | `bad_request` | malformed request: bad recipe or run id, malformed JSON body, a publication action without `{"confirm":true}` |
+  | 403 | `forbidden` | a state-changing request that did not come from this server's own origin (see §6) |
   | 404 | `not_found` | the recipe or the run does not exist |
   | 405 | — | wrong method (Go's router answers this itself) |
-  | 409 | `conflict` | another run is in flight (see below) |
+  | 409 | `conflict` | another run or publication cycle is in flight (see below) |
   | 500 | `internal` | the request was fine, the server could not satisfy it |
+  | 501 | `not_available` | the server was started without a publication surface |
 
 - **No secrets.** The API serves configuration *flags* and endpoint URLs, never
   credentials. `GET /api/v1/info` has a fixed key set; adding a
@@ -475,7 +485,106 @@ Two rules make the confinement explicit:
 `content` is capped at 4 MiB because it is read into memory to be served
 inline; a larger artifact is still downloadable.
 
-## 6. CLI parity
+## 6. Review and publication
+
+The write side of the epic: what a human reads before anything leaves the
+machine, and the two requests that decide it.
+
+### `GET /api/v1/runs/{id}/review`
+
+The verdict a human is shown — built by the *same* `review.Build` and
+`review.Readiness` the gate, the review bundle and `newsroom review` use, so
+what the page says and what the gate decides cannot drift apart.
+
+```json
+{
+  "id": "run-…", "topic": "Dolphins", "status": "succeeded",
+  "ready": true, "reason": "ready for publication",
+  "final_check": "pass", "findings": 0, "quality": 92,
+  "output_missing": [], "build_notes": [],
+  "warnings": ["one unsourced claim"], "errors": [],
+  "bundle_url": "/api/v1/runs/run-…/artifacts/review",
+  "bundle_kind": "review", "review_file": "review.md"
+}
+```
+
+The bundle itself is **not** inlined: `bundle_url` is the artifact route, and
+`bundle_kind` lets a client build its own link without parsing a URL. A run
+that has not written `review.md` yet reports `ready: false` with the reason.
+
+### `GET /api/v1/runs/{id}/publication`
+
+The run's publication picture: the readiness gate, the resolved preset, and
+one entry per destination plan with its digest, its display-only facts
+(file, site, branch, account, post count), its approval record, the rehearsal
+of each target and the receipts of the cycle that ran.
+
+`?preview=1` re-runs the per-target **dry-run rehearsal** first. That is the
+default behaviour of the review page and it has no side effect beyond the
+run's own plan documents: nothing is written to a site, a git remote or a
+social network.
+
+### `POST /api/v1/runs/{id}/publication/approve`
+
+```json
+{ "confirm": true, "note": "ship it" }
+```
+
+Records the approval — bound to the exact artifact digest, with the surface
+that recorded it (`web`) — and starts the publication cycle. The note is
+bounded at 512 characters because the engine stores it on every approval.
+
+**There is no way to publish without this request.** An empty body, `{}`,
+`{"confirm":false}` or a note-only body is a **400**; the rehearsal is a
+`GET`. The response is **202**:
+
+```json
+{ "id": "run-…", "action": "publication-approve",
+  "state_url": "/api/v1/runs/run-…/publication",
+  "run_detail_url": "/api/v1/runs/run-…", "in_flight": true }
+```
+
+### `POST /api/v1/runs/{id}/publication/reject`
+
+The same shape, and the opposite act: every approval the run holds is
+**withdrawn**, with the note as the recorded reason, so nothing can be
+published from it. A run with no approval to withdraw is refused. It never
+publishes anything.
+
+### `POST /api/v1/runs/{id}/publication/resume` and `…/cancel`
+
+Resume re-runs the failed or interrupted destinations under the approvals
+they already hold; it also requires `{"confirm":true}`. Cancel signals the
+in-flight cycle to stop — the state stays resumable — and is a **409** when
+no cycle (or another run's cycle) is in flight.
+
+### Same-origin protection
+
+Every state-changing route is refused when the request says it came from
+elsewhere:
+
+| Request | Result |
+| --- | --- |
+| `Origin: https://evil.example` | **403** `forbidden` |
+| `Origin: null` (sandboxed iframe, `file://`) | **403** `forbidden` |
+| `Sec-Fetch-Site: cross-site` or `same-site` | **403** `forbidden` |
+| `Origin` equal to the server's own host, or `Sec-Fetch-Site: same-origin`/`none` | handled normally |
+| neither header (curl, the CLI) | handled normally — the bearer token is their gate |
+
+`same-site` matters: a different **port** on the same host is a different
+origin, and a browser sends that request with the page's context attached.
+Reads are not origin-checked; they are protected by the token.
+
+### Credentials
+
+The publication surface never accepts or returns a secret. A target's facts
+are display-only (file, site, branch, account, post count); the credentials
+stay wherever they were configured — an environment variable named by the
+preset — and the API sends their *names*, never their values. Free text that
+the engine stores (approval notes, diagnostics, receipts) passes through the
+same redaction as the CLI and the TUI.
+
+## 7. CLI parity
 
 `newsroom recipes show <id> --json` prints **exactly** the object
 `GET /api/v1/recipes/{id}` returns, built by the same
@@ -486,12 +595,10 @@ and the API cannot drift apart.
 newsroom recipes show week-recap --profile-root ./profiles --author ana --json
 ```
 
-## 7. Not yet implemented
-
-The write side of the epic lands in the following issues and is deliberately
-absent here:
+## 8. Not yet implemented
 
 | Issue | Adds |
 | --- | --- |
-| #179 | review and publish (Hugo, Git, Bluesky) |
+| #180 | hardening: rate limits, audit trail, the security review |
+| #181 | documentation, the `make` target and the end-to-end suite |
 | #180 | security hardening (origin checks, rate limits, CSP) |

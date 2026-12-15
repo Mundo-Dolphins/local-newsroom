@@ -60,6 +60,12 @@ type fakeService struct {
 	snapshots []app.RunDetail
 	snapshotN int
 
+	// Review verdict (issue #179).
+	review     app.ReviewVerdict
+	reviewErr  error
+	reviewID   string
+	reviewCall int
+
 	// Artifacts (issue #178).
 	artifactFiles []app.RunArtifactInfo
 	artifactsErr  error
@@ -83,6 +89,11 @@ func (f *fakeService) RunArtifact(id, kind string) (app.RunArtifact, error) {
 		return app.RunArtifact{}, fmt.Errorf("%w: unknown artifact kind %q", app.ErrArtifactNotFound, kind)
 	}
 	return f.artifact, f.artifactErr
+}
+
+func (f *fakeService) Review(id string) (app.ReviewVerdict, error) {
+	f.reviewID, f.reviewCall = id, f.reviewCall+1
+	return f.review, f.reviewErr
 }
 
 func (f *fakeService) ListRuns(_ context.Context) ([]app.RunInfo, error) { return f.runs, f.runsErr }

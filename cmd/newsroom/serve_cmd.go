@@ -91,14 +91,17 @@ func doServe(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	handler, err := serveHandler(a, token)
+	// One session drives both halves: the HTTP surface starts publication
+	// cycles through it, and shutdown waits for the cycles it owns.
+	session := &tuiApp{App: a}
+	handler, err := serveHandler(session, token)
 	if err != nil {
 		return err
 	}
 
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "newsroom serve: listening on http://%s (workspace %q)\n", ln.Addr(), sf.workspace)
-	if err := serveUntilSignal(ctx, ln, handler, a, cmd.ErrOrStderr()); err != nil {
+	if err := serveUntilSignal(ctx, ln, handler, session, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintln(out, "newsroom serve: stopped")
@@ -165,17 +168,24 @@ func isLoopbackAddr(addr string) bool {
 }
 
 // serveHandler builds the HTTP surface: /healthz, the /api/v1 read API
-// (issue #174) and the embedded single-page application (issue #176), which is
-// registered on "/" so it answers every path the API does not own. When a token
-// is configured every path except /healthz requires the bearer token.
-func serveHandler(a *app.App, token string) (http.Handler, error) {
+// (issue #174), the review and publication routes (issue #179) and the
+// embedded single-page application (issue #176), which is registered on "/" so
+// it answers every path the API does not own. When a token is configured every
+// path except /healthz requires the bearer token.
+func serveHandler(session *tuiApp, token string) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
-	webapi.Mount(mux, a)
+	// The publication surface is the same one the terminal UI drives: which
+	// cycle is in flight, and whose approval is pending, is session state —
+	// the browser gets no second copy of it.
+	//
+	// Every state-changing route — approving a publication above all — is
+	// behind the API's own same-origin guard (issue #179).
+	webapi.MountWith(mux, session.App, newWebPublication(session))
 	// The SPA is the fallback: deep links, refreshes and unknown client-side
 	// routes all render the app. "/" is the least specific pattern Go's mux
 	// knows, so every API route keeps precedence over it.
@@ -220,7 +230,7 @@ var _ webapi.Service = (*app.App)(nil)
 // and resumable, exactly like the TUI does on quit. Serve errors that are
 // not shutdowns are reported to errW (redacted, never with the request body
 // or credentials).
-func serveUntilSignal(ctx context.Context, ln net.Listener, handler http.Handler, a *app.App, errW io.Writer) error {
+func serveUntilSignal(ctx context.Context, ln net.Listener, handler http.Handler, session *tuiApp, errW io.Writer) error {
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: serveReadHeaderTimeout,
@@ -242,8 +252,11 @@ func serveUntilSignal(ctx context.Context, ln net.Listener, handler http.Handler
 
 	// Stop any in-flight run and give it the same bounded grace period the
 	// TUI applies on quit: the run is recorded as cancelled and stays
-	// resumable.
-	a.WaitInFlight()
+	// resumable. A publication cycle that is mid-flight is stopped the same
+	// way — its state is persisted, so nothing it had not finished is lost
+	// and nothing half-written is left behind.
+	session.WaitInFlight()
+	session.waitInFlightPublication()
 
 	// Report whichever came first: a serve failure, or the shutdown error.
 	if err := <-served; err != nil {
