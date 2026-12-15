@@ -1,0 +1,53 @@
+<!doctype html>
+<!--
+  The application shell of the newsroom web UI (issue #176).
+
+  This document is the only HTML the server serves: every non-API path answers
+  with it and the client-side router renders the view. Its asset references are
+  rewritten to content-hashed URLs when the binary starts, so the browser only
+  ever asks for immutable assets while this document stays no-store.
+
+  There is no CDN and no external request of any kind: the app must work on a
+  LAN with no internet access.
+-->
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Local Newsroom</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="app">
+      <header class="topbar">
+        <a class="brand" href="/" data-link>Local Newsroom</a>
+        <nav class="nav" aria-label="Main">
+          <a href="/runs/new" data-link>New run</a>
+          <a href="/runs" data-link>Runs</a>
+        </nav>
+        <div class="statusbar" id="status" aria-live="polite">
+          <span class="status-item">Loading environment…</span>
+        </div>
+        <button id="theme" type="button" class="theme" aria-pressed="false">Dark</button>
+      </header>
+      <div class="livebar" id="live" role="status" aria-live="polite"></div>
+      <main id="main" class="content" tabindex="-1">
+        <noscript>
+          <p>
+            The newsroom web UI needs JavaScript. The same operations are
+            available from the CLI: <code>newsroom run</code>,
+            <code>newsroom runs</code> and <code>newsroom resume</code>.
+          </p>
+        </noscript>
+      </main>
+      <footer class="footer">
+        <span>Local Newsroom</span>
+        <span class="footer-sep">·</span>
+        <a href="/api/v1/info" data-link>API</a>
+      </footer>
+    </div>
+    <script type="module" src="/assets/app.js"></script>
+  </body>
+</html>
