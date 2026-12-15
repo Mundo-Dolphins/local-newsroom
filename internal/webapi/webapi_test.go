@@ -2,6 +2,7 @@ package webapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +38,61 @@ type fakeService struct {
 	validateID   string
 	validateProf string
 	validateIn   map[string]string
+
+	// Run lifecycle (issue #175).
+	runs        []app.RunInfo
+	runsErr     error
+	runDetail   app.RunDetail
+	runErr      error
+	runID       string
+	startIntent app.NewRunIntent
+	startID     string
+	startErr    error
+	resumed     string
+	resumeErr   error
+	retried     string
+	retriedStg  string
+	retryErr    error
+	cancelCalls int
+	inFlight    string
+	// snapshots, when set, are the run details RunDetail returns in order;
+	// the last one repeats (it drives the event stream tests).
+	snapshots []app.RunDetail
+	snapshotN int
 }
+
+func (f *fakeService) ListRuns(_ context.Context) ([]app.RunInfo, error) { return f.runs, f.runsErr }
+
+func (f *fakeService) RunDetail(_ context.Context, id string) (app.RunDetail, error) {
+	f.runID = id
+	if len(f.snapshots) > 0 {
+		i := f.snapshotN
+		if i >= len(f.snapshots) {
+			i = len(f.snapshots) - 1
+		}
+		f.snapshotN++
+		return f.snapshots[i], f.runErr
+	}
+	return f.runDetail, f.runErr
+}
+
+func (f *fakeService) StartNewRun(_ context.Context, intent app.NewRunIntent) (string, error) {
+	f.startIntent = intent
+	return f.startID, f.startErr
+}
+
+func (f *fakeService) ResumeRun(_ context.Context, id string) error {
+	f.resumed = id
+	return f.resumeErr
+}
+
+func (f *fakeService) RetryStage(_ context.Context, id, stage string) error {
+	f.retried, f.retriedStg = id, stage
+	return f.retryErr
+}
+
+func (f *fakeService) Cancel()          { f.cancelCalls++ }
+func (f *fakeService) InFlight() string { return f.inFlight }
 
 func (f *fakeService) Info() (app.Info, error) { return f.info, f.infoErr }
 

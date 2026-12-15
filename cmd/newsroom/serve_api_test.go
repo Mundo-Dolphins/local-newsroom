@@ -66,10 +66,17 @@ inputs:
 	return cfgPath, profilesRoot
 }
 
-// startServe runs the real serve command against cfgPath and returns the base
-// URL plus a token ("" when none is configured). The server is stopped when
-// the test ends.
+// startServe runs the real serve command against cfgPath with the default
+// serve flags and returns the base URL plus a token ("" when none is
+// configured). The server is stopped when the test ends.
 func startServe(t *testing.T, cfgPath string, extraArgs ...string) (base, token string) {
+	t.Helper()
+	return startServeWithArgs(t, cfgPath, serveTestArgs(t), extraArgs...)
+}
+
+// startServeWithArgs is startServe with an explicit flag list, for the tests
+// that need the server to point at a specific workspace or fake service.
+func startServeWithArgs(t *testing.T, cfgPath string, flags []string, extraArgs ...string) (base, token string) {
 	t.Helper()
 	port := freePort(t)
 	cfg, err := os.ReadFile(cfgPath)
@@ -97,8 +104,7 @@ func startServe(t *testing.T, cfgPath string, extraArgs ...string) (base, token 
 		close(exitedCh)
 	}()
 	resetAllCLIFlags(t)
-	args := append([]string{"serve", "--config", pinned}, serveTestArgs(t)...)
-	args = append(args, extraArgs...)
+	args := append(append([]string{"serve", "--config", pinned}, flags...), extraArgs...)
 	rootCmd.SetArgs(args)
 	go func() { done <- rootCmd.ExecuteContext(ctx) }()
 	t.Cleanup(func() {
@@ -151,8 +157,9 @@ func apiGet(t *testing.T, base, path string, dst any) *http.Response {
 	return res
 }
 
-// apiPost posts a JSON body and decodes the response.
-func apiPost(t *testing.T, base, path, body string, dst any) *http.Response {
+// apiPost posts a JSON body, decodes the response into dst (when non-nil) and
+// returns the response plus its raw body.
+func apiPost(t *testing.T, base, path, body string, dst any) (*http.Response, string) {
 	t.Helper()
 	res, err := http.Post(base+path, "application/json", strings.NewReader(body)) //nolint:noctx // test client
 	if err != nil {
@@ -168,7 +175,7 @@ func apiPost(t *testing.T, base, path, body string, dst any) *http.Response {
 			t.Fatalf("decoding %s (%s): %v", path, buf.String(), err)
 		}
 	}
-	return res
+	return res, buf.String()
 }
 
 // TestServeReadAPIServesRecipesAndSchema is the end-to-end acceptance test
@@ -248,7 +255,7 @@ func TestServeReadAPIServesRecipesAndSchema(t *testing.T) {
 		Topic  string `json:"topic"`
 		Format string `json:"format"`
 	}
-	res = apiPost(t, base, webapi.APIVersion+"/recipes/week-recap/validate",
+	res, _ = apiPost(t, base, webapi.APIVersion+"/recipes/week-recap/validate",
 		`{"inputs":{"week":"7","beat":"jets","slug":"week-7"}}`, &ok)
 	if res.StatusCode != http.StatusOK || !ok.Valid {
 		t.Fatalf("validate: status = %d, body = %+v", res.StatusCode, ok)

@@ -1,5 +1,5 @@
 // Package webapi exposes the newsroom application service over HTTP for the
-// web UI (issue #174).
+// web UI (issues #174 and #175).
 //
 // The package is a thin transport layer: it serialises the DTOs the
 // application service already returns and translates request problems into
@@ -13,13 +13,14 @@
 package webapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
@@ -37,7 +38,7 @@ const MaxBodyBytes = 64 << 10 // 64 KiB
 // steered outside the recipes tree.
 var recipeIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
-// Service is the slice of the application service the read API needs.
+// Service is the slice of the application service the web API needs.
 //
 // *app.App satisfies it; the narrow interface keeps the transport testable
 // without a workspace.
@@ -52,6 +53,22 @@ type Service interface {
 	Recipe(id, profile string) (app.RecipeDetail, error)
 	// ValidateRecipeInputs validates recipe input values per field.
 	ValidateRecipeInputs(id, profile string, values map[string]string) (app.RecipeValidation, error)
+
+	// ListRuns returns the workspace's runs, most recently updated first.
+	ListRuns(ctx context.Context) ([]app.RunInfo, error)
+	// RunDetail returns the full display state of one run.
+	RunDetail(ctx context.Context, id string) (app.RunDetail, error)
+	// StartNewRun claims and persists a new run and returns its ID as soon as
+	// it is persisted; execution continues in the background.
+	StartNewRun(ctx context.Context, intent app.NewRunIntent) (string, error)
+	// ResumeRun continues an interrupted or failed run.
+	ResumeRun(ctx context.Context, id string) error
+	// RetryStage re-runs one stage of a run and continues it.
+	RetryStage(ctx context.Context, id, stage string) error
+	// Cancel signals the in-flight run to stop; it stays resumable.
+	Cancel()
+	// InFlight reports the ID of the run currently executing ("" when none).
+	InFlight() string
 }
 
 // ---------------------------------------------------------------------------
@@ -131,6 +148,14 @@ type ErrorBody struct {
 	Message string `json:"message"`
 }
 
+// ConflictResponse is the 409 envelope: the standard error object plus the ID
+// of the run that is already in flight, which is what a client needs to point
+// the operator at it.
+type ConflictResponse struct {
+	Error    ErrorBody `json:"error"`
+	InFlight string    `json:"in_flight"`
+}
+
 // validateRequest is the body of POST /api/v1/recipes/{id}/validate.
 type validateRequest struct {
 	// Inputs maps input names to the values the operator typed.
@@ -154,16 +179,31 @@ func Handler(svc Service) http.Handler {
 // can add its own routes (health check, static SPA) around them and wrap the
 // whole thing in middleware.
 func Mount(mux *http.ServeMux, svc Service) {
-	s := &server{svc: svc}
+	s := &server{svc: svc, sseInterval: sseInterval}
+	s.mount(mux)
+}
+
+// server carries the service the handlers call.
+type server struct {
+	svc Service
+	// sseInterval is how often the event stream re-reads a run's manifest.
+	sseInterval time.Duration
+}
+
+// mount registers the routes on mux.
+func (s *server) mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+APIVersion+"/info", s.handleInfo)
 	mux.HandleFunc("GET "+APIVersion+"/profiles", s.handleProfiles)
 	mux.HandleFunc("GET "+APIVersion+"/recipes", s.handleRecipes)
 	mux.HandleFunc("GET "+APIVersion+"/recipes/{id}", s.handleRecipe)
 	mux.HandleFunc("POST "+APIVersion+"/recipes/{id}/validate", s.handleValidate)
+	mux.HandleFunc(APIVersion+"/runs", s.handleRuns)
+	mux.HandleFunc("GET "+APIVersion+"/runs/{id}", s.handleRunDetail)
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/resume", s.handleRunResume)
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/cancel", s.handleRunCancel)
+	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/stages/{stage}/retry", s.handleRunRetry)
+	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/events", s.handleRunEvents)
 }
-
-// server carries the service the handlers call.
-type server struct{ svc Service }
 
 func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 	info, err := s.svc.Info()
@@ -268,9 +308,11 @@ func recipeID(r *http.Request) (string, error) {
 
 // Error codes used by the ErrorResponse envelope.
 const (
-	codeBadRequest = "bad_request"
-	codeNotFound   = "not_found"
-	codeInternal   = "internal"
+	codeBadRequest       = "bad_request"
+	codeNotFound         = "not_found"
+	codeConflict         = "conflict"
+	codeMethodNotAllowed = "method_not_allowed"
+	codeInternal         = "internal"
 )
 
 // apiError carries the status and code a service error maps onto. Application
@@ -287,11 +329,13 @@ func (e *apiError) Unwrap() error { return e.err }
 // writeError serialises err as the error envelope, choosing the status:
 //
 //   - an explicit *apiError wins;
-//   - a missing recipe (recipes.ErrNotFound) is a 404;
+//   - a run already in flight (app.InFlightError) is a 409 carrying its ID;
+//   - a missing recipe or run is a 404;
 //   - anything else is a 500: the request was well formed, the server could
 //     not satisfy it (a misconfigured or unreadable recipes root).
 func writeError(w http.ResponseWriter, err error) {
 	var ae *apiError
+	var inFlight *app.InFlightError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{
@@ -301,7 +345,10 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.As(err, &ae):
 		writeJSON(w, ae.status, ErrorResponse{Error: ErrorBody{Code: ae.code, Message: ae.err.Error()}})
 		return
-	case errors.Is(err, recipes.ErrNotFound):
+	case errors.As(err, &inFlight):
+		writeConflict(w, inFlight.RunID, inFlight)
+		return
+	case errors.Is(err, recipes.ErrNotFound) || isRunNotFound(err):
 		writeJSON(w, http.StatusNotFound, ErrorResponse{Error: ErrorBody{Code: codeNotFound, Message: err.Error()}})
 		return
 	default:
@@ -312,18 +359,7 @@ func writeError(w http.ResponseWriter, err error) {
 // decodeValidateBody reads a bounded JSON body. An empty body is allowed and
 // means "no inputs", which keeps the endpoint trivial to call.
 func decodeValidateBody(r *http.Request, dst *validateRequest) error {
-	defer func() { _ = r.Body.Close() }()
-	dec := json.NewDecoder(io.LimitReader(r.Body, MaxBodyBytes+1))
-	if err := dec.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		return fmt.Errorf("reading the request body: %w", err)
-	}
-	if dec.More() {
-		return errors.New("the request body must be a single JSON object")
-	}
-	return nil
+	return decodeJSONBody(r, dst)
 }
 
 // ---------------------------------------------------------------------------

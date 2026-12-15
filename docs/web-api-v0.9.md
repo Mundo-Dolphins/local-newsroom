@@ -1,12 +1,16 @@
 # Local Newsroom Web API — v0.9
 
-Version: v0.9 (the web UI epic, read layer)
+Version: v0.9 (the web UI epic)
 Status: Implemented in `internal/webapi` + `cmd/newsroom`
-Updated: 2026-07-24
+Updated: 2026-12-15
 
 `newsroom serve` exposes the newsroom over HTTP so a browser can drive it.
 This document is the **read API** (issue #174): the data the web UI needs to
-build its screens, including the form schema of every editorial recipe.
+build its screens, including the form schema of every editorial recipe — plus
+the **run lifecycle** (issue #175): starting runs, reading their state and
+following their progress over SSE.
+
+The run endpoints are documented in [section 4](#4-run-lifecycle).
 
 The API is a **thin transport layer** over the same application service the
 CLI and the TUI use (`internal/app`). It contains no pipeline logic and
@@ -27,9 +31,10 @@ internal/webapi  ── serialises app DTOs, maps errors to status codes
    │
    ▼
 internal/app.Service  ── Info · Profiles · Recipes · Recipe · ValidateRecipeInputs
-   │
+   │                     ListRuns · RunDetail · StartNewRun · ResumeRun
+   │                     RetryStage · Cancel · Done · InFlight
    ▼
-internal/recipes.Loader · config chain · profiles walk
+internal/recipes.Loader · config chain · profiles walk · run workspace
 ```
 
 ## 1. Starting the server
@@ -68,9 +73,10 @@ Every API response carries `Content-Type: application/json`,
 
   | Status | `code` | When |
   | --- | --- | --- |
-  | 400 | `bad_request` | malformed request: bad recipe id, malformed JSON body |
-  | 404 | `not_found` | the recipe does not exist |
+  | 400 | `bad_request` | malformed request: bad recipe or run id, malformed JSON body |
+  | 404 | `not_found` | the recipe or the run does not exist |
   | 405 | — | wrong method (Go's router answers this itself) |
+  | 409 | `conflict` | another run is in flight (see below) |
   | 500 | `internal` | the request was fine, the server could not satisfy it |
 
 - **No secrets.** The API serves configuration *flags* and endpoint URLs, never
@@ -78,6 +84,15 @@ Every API response carries `Content-Type: application/json`,
   credential-bearing field breaks its test.
 - **Deterministic.** Lists are sorted; recipe inputs keep declaration order.
   A client can cache or diff a response safely.
+- **One run at a time.** The engine executes a single cycle per process. A
+  `POST` that would start a second run is a **409** carrying the run that is
+  in flight, so the UI can show it instead of silently dropping the intent:
+
+  ```json
+  { "error": { "code": "conflict",
+               "message": "a run is already in flight: run-20261215T120000Z-aabbccddeeff" },
+    "in_flight": "run-20261215T120000Z-aabbccddeeff" }
+  ```
 
 ## 3. Endpoints
 
@@ -225,7 +240,174 @@ The body is optional; an empty body means "no inputs".
 The profile may travel in the body or in `?profile=`; the query parameter wins.
 The body is bounded to 64 KiB.
 
-## 4. CLI parity
+## 4. Run lifecycle
+
+The run endpoints are the write side: they drive the same engine the CLI
+drives, through the same `app.Service`. Nothing about the pipeline is
+reimplemented here — a run started over HTTP is byte-identical to
+`newsroom run`.
+
+### `POST /api/v1/runs`
+
+Starts a new run and answers **202 Accepted** with its ID. The manifest is
+claimed and persisted before the response is sent, so a client can read the
+run (or open its event stream) the instant it holds the ID.
+
+```json
+{
+  "topic": "Dolphins week 9 recap",
+  "profile": "mundodolphins/javi",
+  "format": "thread",
+  "source_mode": "url",
+  "urls": ["https://www.espn.com/nfl/team/roster/_/name/mia/miami-dolphins"],
+  "recipe": "week-recap",
+  "recipe_inputs": { "week": "9", "beat": "dolphins" },
+  "follow_up": false
+}
+```
+
+```json
+{
+  "id": "run-20261215T120000Z-aabbccddeeff",
+  "action": "start",
+  "detail_url": "/api/v1/runs/run-20261215T120000Z-aabbccddeeff",
+  "events_url": "/api/v1/runs/run-20261215T120000Z-aabbccddeeff/events"
+}
+```
+
+Every lifecycle action answers the same envelope: `id`, `action` (`start`,
+`resume`, `retry` or `cancel`), `detail_url` — the polling fallback — and
+`events_url`, the stream to follow. `stage` is added to a retry.
+
+The run intent travels **in the body**, never in a flag: `serve` is a long
+lived process with no terminal arguments. The LLM backend is the one the
+server process was configured with (`OMLX_BASE_URL`, `OMLX_MODEL`,
+`OMLX_API_KEY`).
+
+- `topic` is required unless `recipe` is given (a recipe derives its topic).
+- `format` falls back to `defaults.output_format`.
+- A second `POST /api/v1/runs` while one is in flight is a **409**.
+
+### `GET /api/v1/runs`
+
+The run list, most recently updated first — the same order the TUI shows.
+
+```json
+{
+  "in_flight": "run-20261215T120000Z-aabbccddeeff",
+  "runs": [ { "id": "run-…", "topic": "…", "status": "succeeded", "updated_at": "…" } ]
+}
+```
+
+`in_flight` is `""` when nothing is executing.
+
+### `GET /api/v1/runs/{id}`
+
+The full state of one run: every stage with its status, attempts and error,
+the warning and error logs, the artifacts, and the resume affordances the UI
+renders as buttons.
+
+```json
+{
+  "id": "run-…",
+  "topic": "Dolphins week 9 recap",
+  "status": "succeeded",
+  "source_mode": "url",
+  "profile": "javi",
+  "recipe": "week-recap",
+  "model": "llama3.1:8b",
+  "started_at": "2026-12-15T12:00:00Z",
+  "updated_at": "2026-12-15T12:04:11Z",
+  "stages": [
+    { "name": "discovery", "status": "succeeded", "skip_reason": "", "error": "",
+      "attempts": 1, "started_at": "…", "finished_at": "…" }
+  ],
+  "warnings": [],
+  "errors": [],
+  "artifacts": [ { "kind": "dossier", "path": "/abs/path", "size": 4096 } ],
+  "resumable": true,
+  "resume_reason": "",
+  "failed_stage": "",
+  "sources_attempted": 3,
+  "sources_fetched": 3,
+  "documents": 2,
+  "claims_total": 14,
+  "claims_supported": 13,
+  "claims_unresolved": 1,
+  "quality_score": 0.92,
+  "final_check": "pass",
+  "findings": 0,
+  "publication_status": "",
+  "publication_targets": 0,
+  "publication_succeeded": 0,
+  "publication_failed": 0
+}
+```
+
+`stages`, `warnings`, `errors` and `artifacts` are always arrays (never
+`null`), so a client can iterate them without a nil check. `failed_stage` is
+the stage whose failure stops a `failed` run — the one `POST …/retry` takes.
+
+### `POST /api/v1/runs/{id}/resume`
+
+Reopens an interrupted or failed run and continues it. **202** while the run
+is resumable, **409** when another cycle owns the session, **404** when the run
+does not exist.
+
+### `POST /api/v1/runs/{id}/stages/{stage}/retry`
+
+Re-runs one stage and invalidates the stale stages downstream of it. The stage
+names the run to retry is the one `failed_stage` reports.
+
+The stage vocabulary is validated at the edge: an unknown stage is a **400**
+and never reaches the manifest.
+
+### `POST /api/v1/runs/{id}/cancel`
+
+Signals cancellation and answers **202** immediately. The terminal state is
+persisted asynchronously — like the CLI, the API does not block the request on
+the pipeline unwinding — so the UI observes the `cancelled` run through the
+event stream or by polling the detail. Cancelling a run that is **not** the
+one in flight is a **409**, never a silent success.
+
+### `GET /api/v1/runs/{id}/events`
+
+The live progress stream: `text/event-stream`, one SSE comment heartbeat every
+15 seconds, idle streams close after two hours.
+
+The first event is always a **`snapshot`**: the run exactly as
+`GET /api/v1/runs/{id}` would return it. Every event after it is a *change*
+against the previous one, so a client that reconnects loses nothing — it just
+takes a new snapshot.
+
+| Event | Payload | When |
+| --- | --- | --- |
+| `snapshot` | the full run state | once, on connect |
+| `stage_started` | `{stage, attempts}` | a stage began |
+| `stage_finished` | `{stage, status, attempts}` | a stage succeeded or was skipped |
+| `stage_failed` | `{stage, status, attempts, error}` | a stage failed |
+| `warning` | `{message}` | a new warning appeared |
+| `error` | `{message}` | a new error appeared |
+| `artifact` | `{kind, path}` | a new artifact was produced |
+| `run` | `{status, reason, failed_stage, resumable, …}` | the run reached a terminal state |
+| `stream_error` | `{message}` | the state could not be read; the stream ends |
+
+```
+event: snapshot
+data: {"id":"run-…","status":"running","stages":[…]}
+
+event: stage_finished
+data: {"stage":"research","status":"succeeded","attempts":1}
+
+event: run
+data: {"status":"succeeded","resumable":false}
+
+```
+
+The stream is **read-only**: closing the browser tab never cancels the run.
+Cancellation is only ever an explicit `POST …/cancel`.
+
+## 5. CLI parity
 
 `newsroom recipes show <id> --json` prints **exactly** the object
 `GET /api/v1/recipes/{id}` returns, built by the same
@@ -236,14 +418,13 @@ and the API cannot drift apart.
 newsroom recipes show week-recap --profile-root ./profiles --author ana --json
 ```
 
-## 5. Not yet implemented
+## 6. Not yet implemented
 
 The write side of the epic lands in the following issues and is deliberately
 absent here:
 
 | Issue | Adds |
 | --- | --- |
-| #175 | `POST /api/v1/runs`, run lifecycle, `GET /api/v1/runs`, SSE progress |
 | #176 | the embedded SPA and client-side routing |
 | #177 | the recipe-driven run form |
 | #178 | runs list, run detail and artifact viewers |
