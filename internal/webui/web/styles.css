@@ -385,6 +385,256 @@ button.primary {
   margin: 0;
 }
 
+/*
+ * Issue #178: the runs list, the run timeline and the artifact viewers.
+ */
+
+.muted {
+  color: var(--muted);
+}
+
+/* The runs list ------------------------------------------------------------ */
+
+.run-cell {
+  display: flex;
+  flex-direction: column;
+}
+
+.run-cell .run-id {
+  font-size: 0.75rem;
+}
+
+.run-ago {
+  white-space: nowrap;
+}
+
+.issues {
+  display: inline-flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.runs-toolbar select {
+  font: inherit;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+/* The stage timeline ------------------------------------------------------- */
+
+.stage-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.stage {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  border-left: 2px solid var(--line);
+  padding-left: 0.75rem;
+}
+
+.stage-marker {
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-top: 0.45rem;
+  border-radius: 50%;
+  background: var(--line);
+  flex: none;
+}
+
+.stage-succeeded .stage-marker {
+  background: var(--ok);
+}
+
+.stage-running .stage-marker {
+  background: var(--accent);
+}
+
+.stage-failed .stage-marker {
+  background: var(--error);
+}
+
+.stage-cancelled .stage-marker,
+.stage-skipped .stage-marker {
+  background: var(--muted);
+}
+
+.stage-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.stage-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.stage-name {
+  font-weight: 600;
+}
+
+.stage-attempts {
+  color: var(--warn);
+  font-size: 0.85rem;
+}
+
+.stage-error {
+  color: var(--error);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.stage-times {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+/* The artifact viewers ----------------------------------------------------- */
+
+.artifact-json,
+.artifact-text {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.75rem;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.kind.missing a {
+  color: var(--muted);
+}
+
+.thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.post {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  background: var(--panel);
+}
+
+.post.over {
+  border-color: var(--error);
+}
+
+.post-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+
+.post-index {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.post-count {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.post-count.over {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.post-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.button.small {
+  padding: 0.1rem 0.45rem;
+  font-size: 0.8rem;
+}
+
+/* Markdown ------------------------------------------------------------------ */
+
+.markdown {
+  max-width: 70ch;
+}
+
+.markdown-h {
+  margin: 1rem 0 0.35rem;
+  line-height: 1.25;
+}
+
+.markdown-h1 {
+  font-size: 1.5rem;
+}
+
+.markdown-h2 {
+  font-size: 1.25rem;
+}
+
+.markdown-h3 {
+  font-size: 1.1rem;
+}
+
+.markdown-paragraph,
+.markdown-list,
+.markdown-quote {
+  margin: 0.5rem 0;
+}
+
+.markdown-list {
+  padding-left: 1.25rem;
+}
+
+.markdown-quote {
+  border-left: 3px solid var(--line);
+  margin-left: 0;
+  padding-left: 0.75rem;
+  color: var(--muted);
+}
+
+.markdown-code,
+.markdown-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+}
+
+.markdown-code {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.75rem;
+  overflow-x: auto;
+}
+
+.markdown-rule {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 1rem 0;
+}
+
+.markdown-link-disabled code {
+  color: var(--muted);
+}
+
 .kind-nav {
   display: flex;
   flex-wrap: wrap;

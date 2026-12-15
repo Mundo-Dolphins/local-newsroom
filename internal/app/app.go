@@ -698,9 +698,12 @@ func (a *App) manifestToDetail(m *run.Manifest) (RunDetail, error) {
 			if art.Path == "" {
 				continue
 			}
-			full := filepath.Join(dir, filepath.FromSlash(art.Path))
-			ai := ArtifactInfo{Kind: string(art.Kind), Path: full, Size: -1}
-			if st, err := os.Stat(full); err == nil {
+			// The path is the run-relative one: a caller displaying a run
+			// (the TUI, the web API) has no use for the workspace's absolute
+			// location, and should not learn where the server keeps its files.
+			rel := filepath.ToSlash(art.Path)
+			ai := ArtifactInfo{Kind: string(art.Kind), Path: rel, Size: -1}
+			if st, err := os.Stat(filepath.Join(dir, filepath.FromSlash(art.Path))); err == nil {
 				ai.Size = st.Size()
 			}
 			d.Artifacts = append(d.Artifacts, ai)

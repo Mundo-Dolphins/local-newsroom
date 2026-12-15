@@ -58,6 +58,12 @@ type Service interface {
 	ListRuns(ctx context.Context) ([]app.RunInfo, error)
 	// RunDetail returns the full display state of one run.
 	RunDetail(ctx context.Context, id string) (app.RunDetail, error)
+	// RunArtifacts reports the viewable artifacts of a run and whether the
+	// run produced each one.
+	RunArtifacts(id string) ([]app.RunArtifactInfo, error)
+	// RunArtifact reads one artifact of a run by kind, confined to the run's
+	// own directory.
+	RunArtifact(id, kind string) (app.RunArtifact, error)
 	// StartNewRun claims and persists a new run and returns its ID as soon as
 	// it is persisted; execution continues in the background.
 	StartNewRun(ctx context.Context, intent app.NewRunIntent) (string, error)
@@ -199,6 +205,8 @@ func (s *server) mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+APIVersion+"/recipes/{id}/validate", s.handleValidate)
 	mux.HandleFunc(APIVersion+"/runs", s.handleRuns)
 	mux.HandleFunc("GET "+APIVersion+"/runs/{id}", s.handleRunDetail)
+	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/artifacts", s.handleRunArtifacts)
+	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/artifacts/{kind}", s.handleRunArtifact)
 	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/resume", s.handleRunResume)
 	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/cancel", s.handleRunCancel)
 	mux.HandleFunc("POST "+APIVersion+"/runs/{id}/stages/{stage}/retry", s.handleRunRetry)
@@ -348,12 +356,22 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.As(err, &inFlight):
 		writeConflict(w, inFlight.RunID, inFlight)
 		return
-	case errors.Is(err, recipes.ErrNotFound) || isRunNotFound(err):
+	case errors.Is(err, recipes.ErrNotFound) || isRunNotFound(err) || errors.Is(err, app.ErrArtifactNotFound):
 		writeJSON(w, http.StatusNotFound, ErrorResponse{Error: ErrorBody{Code: codeNotFound, Message: err.Error()}})
 		return
 	default:
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: ErrorBody{Code: codeInternal, Message: err.Error()}})
 	}
+}
+
+// writeMethodNotAllowed answers 405 with the route the method is not allowed
+// on, which is what a client that followed the wrong verb needs to see.
+func writeMethodNotAllowed(w http.ResponseWriter, r *http.Request, route string) {
+	writeError(w, &apiError{
+		status: http.StatusMethodNotAllowed,
+		code:   codeMethodNotAllowed,
+		err:    fmt.Errorf("%s is not allowed on %s", r.Method, route),
+	})
 }
 
 // decodeValidateBody reads a bounded JSON body. An empty body is allowed and

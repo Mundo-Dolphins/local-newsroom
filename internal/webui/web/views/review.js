@@ -4,7 +4,8 @@
  * The route exists now so a run can be linked, shared and bookmarked at
  * /runs/:id/review; the review bundle itself (claims, findings, the publish
  * action) is issue #179. Until then the view shows what the API already
- * reports and says plainly what is still missing, instead of pretending.
+ * reports, links the run's own review.md, and says plainly what is still
+ * missing, instead of pretending.
  */
 
 import { el, fields, link, message, panel, table, badge } from "/assets/core/dom.js";
@@ -43,6 +44,8 @@ export function review(ctx) {
           { className: "actions" },
           link(`/runs/${encodeURIComponent(id)}`, "Run detail"),
           link(`/runs/${encodeURIComponent(id)}/artifacts/all`, "Artifacts"),
+          // The review bundle the run wrote, rendered by the artifact viewer.
+          link(`/runs/${encodeURIComponent(id)}/artifacts/review`, "review.md"),
         ),
         run.status === "succeeded"
           ? null
