@@ -1,12 +1,14 @@
 package app
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/profiles"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
 )
 
 // ---------------------------------------------------------------------------
@@ -506,5 +508,81 @@ func TestRecipeLayersRequiresARoot(t *testing.T) {
 	}
 	if _, err := a.Recipe("week-recap", ""); err == nil {
 		t.Error("Recipe() = nil error, want a configuration error")
+	}
+}
+
+// TestRecipeDetailCarriesTheSourcePolicyStance covers the source-policy part
+// of the run form (issue #177): the recipe's stance on user-supplied URLs
+// reaches the client, so a form can disable or explain its URL field instead
+// of letting the run fail after it starts.
+func TestRecipeDetailCarriesTheSourcePolicyStance(t *testing.T) {
+	root := t.TempDir()
+	profilesRoot := filepath.Join(root, "profiles")
+	writeAppFile(t, filepath.Join(profilesRoot, "common", "recipes", "no-urls.yaml"), `
+schema: 0.6.0
+id: no-urls
+title: No URLs
+inputs:
+  - name: date
+    type: date
+    required: true
+source_policy:
+  explicit_urls: forbidden
+`)
+	writeAppFile(t, filepath.Join(profilesRoot, "common", "recipes", "any-urls.yaml"), `
+schema: 0.6.0
+id: any-urls
+title: Any URLs
+inputs:
+  - name: date
+    type: date
+    required: true
+source_policy:
+  explicit_urls: optional
+`)
+	writeAppFile(t, filepath.Join(profilesRoot, "common", "recipes", "silent.yaml"), `
+schema: 0.6.0
+id: silent
+title: Silent
+inputs:
+  - name: date
+    type: date
+    required: true
+`)
+	a := readAPIFixture(t, map[string]config.Override{
+		config.SettingProfilesRoot: {Value: profilesRoot, Changed: true},
+	})
+
+	for _, tc := range []struct{ id, want string }{
+		{"no-urls", "forbidden"},
+		{"any-urls", "optional"},
+		{"silent", ""}, // no source policy declared: nothing to say
+	} {
+		detail, err := a.Recipe(tc.id, "")
+		if err != nil {
+			t.Fatalf("Recipe(%s): %v", tc.id, err)
+		}
+		if detail.ExplicitURLs != tc.want {
+			t.Errorf("Recipe(%s).ExplicitURLs = %q, want %q", tc.id, detail.ExplicitURLs, tc.want)
+		}
+	}
+
+	// The stance is part of the served schema, not an in-process detail.
+	raw, err := json.Marshal(RecipeDetailOf(&recipes.Resolved{Recipe: &recipes.Recipe{
+		ID:     "no-urls",
+		Source: &recipes.SourcePolicy{ExplicitURLs: "forbidden"},
+	}}, ""))
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !strings.Contains(string(raw), `"explicit_urls":"forbidden"`) {
+		t.Errorf("marshalled detail = %s, want the explicit_urls field", raw)
+	}
+	silent, err := json.Marshal(RecipeDetailOf(&recipes.Resolved{Recipe: &recipes.Recipe{ID: "silent"}}, ""))
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(silent), "explicit_urls") {
+		t.Errorf("marshalled detail = %s, want no explicit_urls field when the recipe declares none", silent)
 	}
 }

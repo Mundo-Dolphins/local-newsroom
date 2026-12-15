@@ -230,6 +230,31 @@ test("the live view keeps its query across a navigation", () => {
   assert.equal(last.pathname, "/runs/new");
 });
 
+test("setQuery refines the address bar without re-rendering the view", () => {
+  const fake = fakeEnv("/runs/new");
+  const locations = [];
+  const router = createRouter({
+    routes: table(),
+    env: fake.env,
+    render: (location) => locations.push(location),
+  });
+  router.start();
+  assert.equal(locations.length, 1, "start renders once");
+
+  const location = router.setQuery(buildURL("/runs/new", { recipe: "week-recap", profile: "ana" }));
+  assert.deepEqual(location.query, { recipe: "week-recap", profile: "ana" });
+  assert.equal(locations.length, 1, "the view is not rebuilt: the form keeps what the operator typed");
+  assert.deepEqual(
+    fake.state.entries.at(-1),
+    { type: "replace", url: "/runs/new?recipe=week-recap&profile=ana" },
+    "the URL is shared without piling up history",
+  );
+  assert.equal(router.current().query.recipe, "week-recap", "the rendered location follows the address bar");
+
+  router.setQuery("/runs/new");
+  assert.deepEqual(router.current().query, {}, "clearing the query is the same call");
+});
+
 test("a data-link click navigates in place; a modified click is left alone", () => {
   const fake = fakeEnv("/runs");
   const router = createRouter({ routes: table(), env: fake.env, render: () => {} });

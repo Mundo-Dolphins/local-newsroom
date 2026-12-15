@@ -310,7 +310,7 @@ button.primary {
   font-weight: 600;
 }
 
-.field input[type="text"],
+.field input:not([type="checkbox"]),
 .field select,
 .field textarea {
   font: inherit;
@@ -319,6 +319,54 @@ button.primary {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 0.35rem 0.5rem;
+}
+
+/* The recipe-driven part of the new-run form (issue #177): it is a schema,
+   so it gets its own rhythm and a rule that separates it from the static
+   fields the operator always sees. */
+.recipe-fields {
+  display: grid;
+  gap: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.recipe-fields:empty {
+  display: none;
+}
+
+.field-urls textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+}
+
+.required {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.8rem;
+}
+
+.field-error {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.hint-local {
+  color: var(--warn);
+}
+
+.form-derived {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.derived-topic {
+  color: var(--fg);
+}
+
+.recipe-help {
+  margin: 0;
 }
 
 .field-checkbox {

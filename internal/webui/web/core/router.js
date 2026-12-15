@@ -235,6 +235,27 @@ export function createRouter({ routes, env = browserEnv(), render }) {
     navigate(url, options) {
       commitAt(url, options || {});
     },
+    /**
+     * Rewrite the address bar without re-rendering: for a view whose query is
+     * a refinement of the same page (`?recipe=…`), so the URL stays
+     * shareable while the form keeps the values the operator is typing.
+     * The view is not torn down, which is the whole point.
+     */
+    setQuery(url) {
+      const { pathname, search } = splitURL(url);
+      const found = match(pathname, routes);
+      const location = {
+        pathname,
+        search,
+        query: parseQuery(search),
+        route: found ? found.route : routes.find((r) => r.path === NOT_FOUND) || null,
+        params: found ? found.params : {},
+        matched: Boolean(found),
+      };
+      env.history.replaceState({ newsroom: pathname }, "", url);
+      current = { ...location, key: pathname + search };
+      return location;
+    },
     /** The location currently rendered. */
     current() {
       return current;
