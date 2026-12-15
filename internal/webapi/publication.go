@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 )
 
 // MaxApprovalNoteLen bounds the operator's own note. The engine stores it on
@@ -402,7 +403,7 @@ func (s *server) handlePublicationApprove(w http.ResponseWriter, r *http.Request
 	}
 	var body PublicationApproveRequest
 	if err := decodeJSONBody(r, &body); err != nil {
-		writeError(w, &apiError{status: http.StatusBadRequest, code: codeBadRequest, err: err})
+		writeError(w, asBadRequest(err))
 		return
 	}
 	if !body.Confirm {
@@ -453,7 +454,7 @@ func (s *server) handlePublicationReject(w http.ResponseWriter, r *http.Request)
 	}
 	var body PublicationApproveRequest
 	if err := decodeJSONBody(r, &body); err != nil {
-		writeError(w, &apiError{status: http.StatusBadRequest, code: codeBadRequest, err: err})
+		writeError(w, asBadRequest(err))
 		return
 	}
 	if !body.Confirm {
@@ -491,7 +492,7 @@ func (s *server) handlePublicationResume(w http.ResponseWriter, r *http.Request)
 	}
 	var body PublicationApproveRequest
 	if err := decodeJSONBody(r, &body); err != nil {
-		writeError(w, &apiError{status: http.StatusBadRequest, code: codeBadRequest, err: err})
+		writeError(w, asBadRequest(err))
 		return
 	}
 	if !body.Confirm {
@@ -599,7 +600,7 @@ func normalizePublicationState(state *PublicationState) {
 			ArtifactSize:       plan.ArtifactSize,
 			ContentStale:       plan.ContentStale,
 			ContentUnavailable: plan.ContentUnavailable,
-			Facts:              plan.Facts,
+			Facts:              redactedFacts(plan.Facts),
 			ApprovalBy:         plan.ApprovalBy,
 			ApprovalMethod:     plan.ApprovalMethod,
 			ApprovalStatus:     plan.ApprovalStatus,
@@ -625,7 +626,7 @@ func normalizePublicationState(state *PublicationState) {
 				Attempts:        target.Attempts,
 				PreviewOK:       target.PreviewOK,
 				PreviewDetails:  target.PreviewDetails,
-				PreviewMetadata: factsOrEmpty(target.PreviewMetadata),
+				PreviewMetadata: redactedFacts(target.PreviewMetadata),
 				PreviewIssues:   orEmpty(target.PreviewIssues),
 				ReceiptURI:      target.ReceiptURI,
 				ReceiptRecordID: target.ReceiptRecordID,
@@ -648,4 +649,22 @@ func factsOrEmpty(in map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return in
+}
+
+// redactedFacts copies a display-fact map through the redaction boundary.
+//
+// The engine redacts what it records, and these facts are display-only by
+// construction — but a fact is a *string from configuration* (a site URL, a
+// handle, a branch), and a URL can carry credentials. Passing them here costs
+// nothing, is idempotent on already-redacted text, and makes the guarantee of
+// the transport local instead of inherited.
+func redactedFacts(in map[string]string) map[string]string {
+	if in == nil {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = run.RedactSecrets(v)
+	}
+	return out
 }

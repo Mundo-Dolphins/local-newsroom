@@ -109,6 +109,20 @@ func (s *server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	// The stream bound (issue #180): a server holds a bounded number of
+	// streams at once, so a client that opens connections and never reads
+	// exhausts nothing. The refusal says when to come back.
+	release, ok := s.acquireStream()
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		writeError(w, &apiError{
+			status: http.StatusTooManyRequests,
+			code:   codeTooManyRequests,
+			err:    fmt.Errorf("this server is already serving %d event streams; reconnect in a few seconds", s.maxStreams()),
+		})
+		return
+	}
+	defer release()
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {

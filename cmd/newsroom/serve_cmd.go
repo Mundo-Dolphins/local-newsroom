@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -49,10 +50,11 @@ applies when it quits.`,
 
 // serveFlags holds the flags for the serve command.
 type serveFlags struct {
-	addr        string
-	workspace   string
-	root        string
-	allowRemote bool
+	addr         string
+	workspace    string
+	root         string
+	allowRemote  bool
+	allowedHosts []string
 }
 
 // sf are the serve command flags.
@@ -65,6 +67,13 @@ const (
 	// serveReadHeaderTimeout bounds how long a client may take to send its
 	// request headers, so slowloris-style connections cannot pile up.
 	serveReadHeaderTimeout = 10 * time.Second
+	// serveReadTimeout bounds how long a client may take to send its request
+	// body. Every body the API accepts is small (issue #180), so a client that
+	// dribbles bytes is refused rather than held.
+	serveReadTimeout = 30 * time.Second
+	// serveIdleTimeout bounds how long an idle keep-alive connection stays
+	// open, so a leaked connection does not pin a goroutine forever.
+	serveIdleTimeout = 2 * time.Minute
 )
 
 func init() {
@@ -73,6 +82,7 @@ func init() {
 	f.StringVar(&sf.workspace, "workspace", "default", "workspace name the served runs belong to")
 	f.StringVar(&sf.root, "workspace-root", ".newsroom", "workspace root directory")
 	f.BoolVar(&sf.allowRemote, "allow-remote", false, "allow binding a non-loopback address (also requires server.token)")
+	f.StringArrayVar(&sf.allowedHosts, "allowed-host", nil, "extra Host header the server answers (repeatable; needed when binding a wildcard address and reaching it by name)")
 	rootCmd.AddCommand(serveCmd)
 }
 
@@ -94,7 +104,7 @@ func doServe(cmd *cobra.Command, _ []string) error {
 	// One session drives both halves: the HTTP surface starts publication
 	// cycles through it, and shutdown waits for the cycles it owns.
 	session := &tuiApp{App: a}
-	handler, err := serveHandler(session, token)
+	handler, err := serveHandler(session, token, serveHostPolicy(ln.Addr().String(), addr, sf.allowedHosts))
 	if err != nil {
 		return err
 	}
@@ -167,12 +177,34 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// serveHostPolicy builds the Host allowlist of the served surface (issue
+// #180): the loopback names, the host the server bound and the host it was
+// configured to bind, plus whatever --allowed-host named.
+//
+// A wildcard bind (0.0.0.0, ::) contributes no host, so reaching such a
+// server by its LAN address or name needs --allowed-host: the alternative —
+// answering any Host — is exactly the DNS-rebinding hole the allowlist closes.
+func serveHostPolicy(listenAddr, configured string, extra []string) webapi.HostPolicy {
+	hosts := []string{"127.0.0.1", "::1", "localhost"}
+	if h, _, err := net.SplitHostPort(listenAddr); err == nil {
+		hosts = append(hosts, h)
+	}
+	if host, _, err := net.SplitHostPort(configured); err == nil {
+		hosts = append(hosts, host)
+	}
+	return webapi.NewHostPolicy(append(hosts, extra...)...)
+}
+
 // serveHandler builds the HTTP surface: /healthz, the /api/v1 read API
 // (issue #174), the review and publication routes (issue #179) and the
 // embedded single-page application (issue #176), which is registered on "/" so
 // it answers every path the API does not own. When a token is configured every
 // path except /healthz requires the bearer token.
-func serveHandler(session *tuiApp, token string) (http.Handler, error) {
+//
+// The whole surface is behind the security policy of issue #180 — response
+// headers, the Host allowlist and the request-body bound — and the policy is
+// the outermost layer, so even a 401 carries the headers.
+func serveHandler(session *tuiApp, token string, hosts webapi.HostPolicy) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -195,9 +227,9 @@ func serveHandler(session *tuiApp, token string) (http.Handler, error) {
 	}
 	mux.Handle("/", spa)
 	if token == "" {
-		return mux, nil
+		return webapi.Security(webapi.SecurityPolicy{Hosts: hosts}, mux), nil
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
 			mux.ServeHTTP(w, r)
 			return
@@ -208,18 +240,25 @@ func serveHandler(session *tuiApp, token string) (http.Handler, error) {
 			return
 		}
 		mux.ServeHTTP(w, r)
-	}), nil
+	})
+	return webapi.Security(webapi.SecurityPolicy{Hosts: hosts}, guarded), nil
 }
 
 // serveAuthorized reports whether the request carries the configured bearer
-// token. The comparison is constant time so a wrong token cannot be
-// discovered by measuring the response.
+// token (issue #180).
+//
+// Both sides are hashed before the constant-time comparison, so neither the
+// outcome nor the *length* of the token can be recovered by measuring the
+// response: a direct comparison of the raw strings returns early when the
+// lengths differ.
 func serveAuthorized(r *http.Request, token string) bool {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+	gotSum := sha256.Sum256([]byte(got))
+	wantSum := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(gotSum[:], wantSum[:]) == 1
 }
 
 // The application service satisfies the read API's narrow interface.
@@ -231,9 +270,15 @@ var _ webapi.Service = (*app.App)(nil)
 // not shutdowns are reported to errW (redacted, never with the request body
 // or credentials).
 func serveUntilSignal(ctx context.Context, ln net.Listener, handler http.Handler, session *tuiApp, errW io.Writer) error {
+	// WriteTimeout is deliberately absent: the event stream of issue #175 is
+	// long-lived by design, and a server-wide write deadline would cut it.
+	// What bounds a stream instead is sseMaxIdle, the stream bound of issue
+	// #180 and the shutdown grace below.
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: serveReadHeaderTimeout,
+		ReadTimeout:       serveReadTimeout,
+		IdleTimeout:       serveIdleTimeout,
 	}
 	served := make(chan error, 1)
 	go func() {

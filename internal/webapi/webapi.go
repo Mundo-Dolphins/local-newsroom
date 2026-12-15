@@ -20,10 +20,12 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 )
 
 // APIVersion is the version prefix every route lives under.
@@ -212,6 +214,45 @@ type server struct {
 	pub PublicationService
 	// sseInterval is how often the event stream re-reads a run's manifest.
 	sseInterval time.Duration
+	// streams holds one slot per open event stream, bounding how many a
+	// client can keep open at once (issue #180). It is built on first use so
+	// a server assembled by hand in a test gets the default bound too.
+	streams   chan struct{}
+	streamsMu sync.Mutex
+}
+
+// acquireStream takes one event-stream slot, reporting whether one was free.
+// The returned function releases it; a stream that could not be opened has
+// nothing to release.
+func (s *server) acquireStream() (func(), bool) {
+	ch := s.streamSlot()
+	select {
+	case ch <- struct{}{}:
+		return sync.OnceFunc(func() { <-ch }), true
+	default:
+		return nil, false
+	}
+}
+
+// streamSlot returns the server's stream slots, building them once.
+func (s *server) streamSlot() chan struct{} {
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	if s.streams == nil {
+		limit := DefaultMaxStreams
+		s.streams = make(chan struct{}, limit)
+	}
+	return s.streams
+}
+
+// maxStreams reports the bound this server enforces.
+func (s *server) maxStreams() int {
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	if s.streams == nil {
+		return DefaultMaxStreams
+	}
+	return cap(s.streams)
 }
 
 // mount registers the routes on mux.
@@ -263,12 +304,16 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	out := InfoResponse{
-		Workspace:        info.WorkspaceRoot,
-		LLMConfigured:    info.LLMConfigured,
-		LLMBaseURL:       info.LLMBaseURL,
+		Workspace:     info.WorkspaceRoot,
+		LLMConfigured: info.LLMConfigured,
+		// Every string that came out of the configuration passes the redaction
+		// boundary on its way to a browser (issue #180). A base URL is not a
+		// secret, but a URL can carry one — `https://user:token@host` — and the
+		// app has no reason to hand that to a tab.
+		LLMBaseURL:       run.RedactSecrets(info.LLMBaseURL),
 		LLMModel:         info.LLMModel,
 		SearchConfigured: info.SearchConfigured,
-		SearchBaseURL:    info.SearchBaseURL,
+		SearchBaseURL:    run.RedactSecrets(info.SearchBaseURL),
 		DefaultFormat:    info.OutputFormat,
 		DefaultProfile:   info.ProfilesDefault,
 		ProfilePreset:    info.ProfilePreset,
@@ -318,7 +363,7 @@ func (s *server) handleValidate(w http.ResponseWriter, r *http.Request) {
 	}
 	var body validateRequest
 	if err := decodeValidateBody(r, &body); err != nil {
-		writeError(w, &apiError{status: http.StatusBadRequest, code: codeBadRequest, err: err})
+		writeError(w, asBadRequest(err))
 		return
 	}
 	// The profile may also travel in the body, which keeps a form POST
@@ -405,6 +450,17 @@ func writeError(w http.ResponseWriter, err error) {
 	default:
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: ErrorBody{Code: codeInternal, Message: err.Error()}})
 	}
+}
+
+// asBadRequest maps a body-decoding failure onto a 400 — unless the decoder
+// already gave it a status of its own, which an oversized body has (issue
+// #180): a 413 stays a 413.
+func asBadRequest(err error) error {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return err
+	}
+	return &apiError{status: http.StatusBadRequest, code: codeBadRequest, err: err}
 }
 
 // writeMethodNotAllowed answers 405 with the route the method is not allowed

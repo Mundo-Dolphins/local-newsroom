@@ -531,18 +531,20 @@ func TestValidateEndpointRejectsMalformedJSON(t *testing.T) {
 	}
 }
 
-// TestValidateEndpointBoundsTheBody keeps a huge payload from being buffered.
+// TestValidateEndpointBoundsTheBody keeps a huge payload from being buffered,
+// and says so with the status that means it: an oversized body is a 413, not
+// a malformed document (issue #180).
 func TestValidateEndpointBoundsTheBody(t *testing.T) {
 	svc := baseService()
 	srv := newServer(t, svc)
 
 	huge := `{"inputs":{"week":"` + strings.Repeat("x", MaxBodyBytes+10) + `"}}`
 	res, body := post(t, srv, APIVersion+"/recipes/week-recap/validate", huge)
-	if res.StatusCode == http.StatusOK {
-		t.Fatalf("oversized body accepted: %s", body)
+	if res.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413 (%s)", res.StatusCode, body)
 	}
-	if decode[ErrorResponse](t, body).Error.Code != "bad_request" {
-		t.Errorf("error = %s", body)
+	if got := decode[ErrorResponse](t, body).Error.Code; got != "too_large" {
+		t.Errorf("code = %q, want %q (%s)", got, "too_large", body)
 	}
 }
 
