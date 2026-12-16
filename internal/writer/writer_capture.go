@@ -18,14 +18,14 @@ func captureWriter(task, system, user string, answer json.RawMessage, model stri
 	if dir == "" {
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil { // #nosec G703 -- dir is the operator-supplied inbox path (DOLPHINS_WRITER_INBOX), documented as a private absolute path; no user content reaches it.
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".draft-*")
+	f, err := os.CreateTemp(dir, ".draft-*") // #nosec G703 -- the template is a constant and dir is the operator-supplied inbox path.
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }() // #nosec G703 -- best-effort cleanup; f.Name() is CreateTemp's own file inside the operator-supplied inbox dir.
 	err = json.NewEncoder(f).Encode(map[string]any{
 		"version": 1, "task": task, "system": system, "user": user,
 		"answer": answer, "provider": model,
@@ -38,5 +38,5 @@ func captureWriter(task, system, user string, answer json.RawMessage, model stri
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(f.Name(), filepath.Join(dir, filepath.Base(f.Name())[1:]+".json"))
+	return os.Rename(f.Name(), filepath.Join(dir, filepath.Base(f.Name())[1:]+".json")) // #nosec G703 -- both paths are built from the operator-supplied inbox dir; the file name is CreateTemp's own, prefix-stripped.
 }
