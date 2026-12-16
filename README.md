@@ -19,6 +19,7 @@ v0.7 editorial memory & learning loop guide: [`docs/memory-and-learning-v0.7.md`
 v0.9 web API & embedded web UI: [`docs/web-api-v0.9.md`](docs/web-api-v0.9.md), [`docs/web-ui-v0.9.md`](docs/web-ui-v0.9.md)
 v0.9 web UI operator guide (setup, flags, security, troubleshooting): [`docs/web-ui.md`](docs/web-ui.md)
 v0.10 search providers (selection, fallback, authentication, provenance): [`docs/search-providers.md`](docs/search-providers.md)
+v0.10 search provider evaluation (which services are worth supporting): [`docs/search-provider-evaluation.md`](docs/search-provider-evaluation.md)
 
 ## Configuration
 
@@ -300,6 +301,7 @@ newsroom research \
 
 Full search-provider guide — selecting a backend, ordering a fallback chain,
 authenticating it, what a run records, and troubleshooting: [`docs/search-providers.md`](docs/search-providers.md).
+Which other search services are worth supporting directly, and why: [`docs/search-provider-evaluation.md`](docs/search-provider-evaluation.md).
 
 ```bash
 # Using CLI flag
