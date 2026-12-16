@@ -1,11 +1,18 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
 )
 
 // ---------------------------------------------------------------------------
@@ -146,5 +153,110 @@ func TestSearchSettingsMapResolvedConfig(t *testing.T) {
 	}
 	if !settings.Configured() {
 		t.Error("Configured = false, want true")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Issue #185: the scrapping-service adapter is reachable from configuration.
+// ---------------------------------------------------------------------------
+
+// TestScrappingServiceConfigBuildsAWorkingProvider walks the whole chain a
+// real run takes: a configuration file selects the provider, the resolved
+// settings feed the factory, and the factory hands back a provider that can
+// actually talk to the service. Selecting a provider that cannot be built is
+// the failure mode this rules out.
+func TestScrappingServiceConfigBuildsAWorkingProvider(t *testing.T) {
+	var gotPath, gotQuery, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		switch r.URL.Path {
+		case "/v1/search/capabilities":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"verticals":["web","news"],"time_ranges":["day","week","month","year"]}`)
+			return
+		case "/v1/search":
+			body, _ := io.ReadAll(r.Body)
+			var req map[string]any
+			_ = json.Unmarshal(body, &req)
+			query, _ := req["query"].(string)
+			gotQuery = query
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"query":"`+query+`","results":[{"title":"Dolphins","url":"https://example.com/d","rank":1,"vertical":"news","provider":"searxng"}],"pagination":{"page":1,"has_more":false},"metadata":{"provider":"searxng"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	file := "search:\n  provider: scrapping-service\n  scrapping_service:\n    base_url: " + srv.URL + "\n"
+	app := newSearchApp(t, file, nil)
+
+	resolved, err := resolveRunConfigOverrides(app.Config(), nil)
+	if err != nil {
+		t.Fatalf("resolveRunConfigOverrides: %v", err)
+	}
+
+	settings := resolved.searchSettings()
+	if !settings.Configured() {
+		t.Fatal("Configured = false, want the configured scrapping-service endpoint")
+	}
+	provider, err := factory.Build(settings)
+	if err != nil {
+		t.Fatalf("factory.Build: %v", err)
+	}
+
+	resp, err := provider.Search(context.Background(), search.Request{
+		Query:     "Dolphins roster",
+		TimeRange: "last_week",
+		Limit:     5,
+	})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+
+	if gotPath != "/v1/search" {
+		t.Errorf("path = %q, want /v1/search", gotPath)
+	}
+	if gotQuery != "Dolphins roster" {
+		t.Errorf("query = %q", gotQuery)
+	}
+	if len(resp.Results) != 1 {
+		t.Fatalf("results = %d, want 1", len(resp.Results))
+	}
+	if resp.Results[0].URL != "https://example.com/d" {
+		t.Errorf("url = %q", resp.Results[0].URL)
+	}
+	// No credential is configured, so nothing may be sent.
+	if gotAuth != "" {
+		t.Errorf("Authorization = %q, want empty without a configured key", gotAuth)
+	}
+}
+
+// TestScrappingServiceNotConfiguredIsAConfigError pins the operator-facing
+// message: selecting the provider without its base URL must fail as a
+// configuration problem that names the right keys, not as a crash.
+func TestScrappingServiceNotConfiguredIsAConfigError(t *testing.T) {
+	app := newSearchApp(t, "search:\n  provider: scrapping-service\n", nil)
+
+	resolved, err := resolveRunConfigOverrides(app.Config(), nil)
+	if err != nil {
+		t.Fatalf("resolveRunConfigOverrides: %v", err)
+	}
+
+	settings := resolved.searchSettings()
+	if settings.Configured() {
+		t.Fatal("Configured = true, want false without a base URL")
+	}
+	_, err = factory.Build(settings)
+	if err == nil {
+		t.Fatal("Build succeeded, want a configuration error")
+	}
+	if !factory.IsConfigError(err) {
+		t.Errorf("err = %v, want a configuration error", err)
+	}
+	hint := searchConfigHint(settings)
+	if !strings.Contains(hint, "scrapping_service.base_url") {
+		t.Errorf("hint = %q, want it to name the scrapping-service keys", hint)
 	}
 }

@@ -311,6 +311,36 @@ newsroom research \
   --output dossier.json
 ```
 
+#### Automatic discovery via scrapping-service
+
+If you run [scrapping-service](https://github.com/Mundo-Dolphins/scrapping-service),
+it can perform discovery for you. It routes each query across SearXNG, Camofox
+and other backends, and falls back when one of them is unavailable.
+
+```bash
+export SEARCH_PROVIDER="scrapping-service"
+export SCRAPPING_SERVICE_BASE_URL="http://mac-studio:8000"
+export SCRAPPING_SERVICE_API_KEY="your-scrapping-service-key"
+
+newsroom research \
+  --topic "Miami Dolphins injury report Week 5" \
+  --output dossier.json
+```
+
+Or select the provider per run without changing the environment:
+
+```bash
+newsroom research \
+  --topic "Miami Dolphins injury report Week 5" \
+  --search-provider scrapping-service \
+  --search-base-url http://mac-studio:8000 \
+  --output dossier.json
+```
+
+Discovery results are identical in shape whichever provider served them: the
+same candidate URLs, ranks, titles, snippets and provenance. The only difference
+is the provider label recorded in the run's diagnostics.
+
 #### Supplement mode (explicit URLs + discovered sources)
 
 ```bash
@@ -328,7 +358,8 @@ newsroom research \
 |------|----------|-------------|
 | `--topic`, `-t` | Yes | Research topic |
 | `--url`, `-u` | No (when using search) | URL to fetch (can be specified multiple times) |
-| `--search-base-url` | No (when using URLs) | SearXNG base URL (default: `SEARXNG_BASE_URL` env var) |
+| `--search-provider` | No | Search backend: `searxng` (default) or `scrapping-service` |
+| `--search-base-url` | No (when using URLs) | Base URL of the selected provider (default: `SEARXNG_BASE_URL` / `SCRAPPING_SERVICE_BASE_URL`) |
 | `--search-language` | No | Search language (RFC 5646 tag, e.g., `en`, `en-US`) |
 | `--search-time-range` | No | Search time range (e.g., `last_week`, `last_month`) |
 | `--search-max-queries` | No | Maximum search queries to execute (1-10, default: 5) |
@@ -364,6 +395,11 @@ newsroom research \
 | `SEARXNG_SEARCH_TIME_RANGE` | Default search time range |
 | `SEARXNG_API_KEY` | SearXNG API key (if instance requires authentication) |
 | `SEARXNG_API_HEADER` | SearXNG API header name |
+| `SEARCH_PROVIDER` | Search backend: `searxng` (default) or `scrapping-service` |
+| `SCRAPPING_SERVICE_BASE_URL` | scrapping-service base URL (required when it is the selected provider) |
+| `SCRAPPING_SERVICE_API_KEY` | scrapping-service bearer token (optional) |
+| `SCRAPPING_SERVICE_TIMEOUT` | scrapping-service request timeout in seconds (default: 30) |
+| `SCRAPPING_SERVICE_API_HEADER` | Header carrying the key (default: `Authorization`) |
 
 **Precedence**: CLI flags take precedence over environment variables, which
 take precedence over hardcoded defaults.
@@ -412,6 +448,24 @@ newsroom research \
   --search-base-url "$SEARXNG_BASE_URL" \
   --output dossier.json
 ```
+
+#### scrapping-service (Search)
+
+When `SEARCH_PROVIDER=scrapping-service`, the key is sent as
+`Authorization: Bearer <key>`. Point `SCRAPPING_SERVICE_API_HEADER` at another
+header to send the raw key instead; the value is never logged or included in
+error messages.
+
+```bash
+export SEARCH_PROVIDER="scrapping-service"
+export SCRAPPING_SERVICE_BASE_URL="http://mac-studio:8000"
+export SCRAPPING_SERVICE_API_KEY="your-scrapping-service-key"
+```
+
+The newsroom reads the service's capabilities once per process and adapts to
+them. If the deployed service is older and has no capabilities endpoint, or the
+routed provider cannot serve a requested filter, discovery reports the degraded
+capability rather than failing the run.
 
 ### SearXNG Configuration Requirements
 

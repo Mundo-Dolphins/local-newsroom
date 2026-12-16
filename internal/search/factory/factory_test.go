@@ -91,6 +91,13 @@ func TestBaseURLReportsSelectedProvider(t *testing.T) {
 	assert.Equal(t, "", factory.Settings{Provider: "nope"}.BaseURL())
 }
 
+// writeSearchJSON answers with an empty result list in the shape the
+// scrapping-service contract describes.
+func writeSearchJSON(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"query":"q","results":[],"pagination":{},"metadata":{"provider":"auto","elapsed_ms":1}}`))
+}
+
 func TestBuildSearxNG(t *testing.T) {
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,17 +126,69 @@ func TestBuildSearxNGInvalidConfig(t *testing.T) {
 	assert.ErrorIs(t, err, factory.ErrInvalidConfig)
 }
 
-func TestBuildScrappingServiceNotRegisteredYet(t *testing.T) {
-	// #184 introduces the selection and the configuration; the adapter
-	// itself lands in #185. Until then the factory must say so explicitly
-	// rather than pretend the operator mistyped the name.
+func TestBuildScrappingService(t *testing.T) {
+	// #185 registers the adapter; selecting it now yields a working provider.
+	var gotPath string
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		writeSearchJSON(w)
+	}))
+	t.Cleanup(srv.Close)
+
+	provider, err := factory.Build(factory.Settings{
+		Provider: search.ProviderScrappingService,
+		ScrappingService: factory.ScrappingServiceSettings{
+			BaseURL:   srv.URL,
+			APIKey:    "s3cret",
+			APIHeader: factory.DefaultScrappingServiceAPIHeader,
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, provider)
+
+	_, err = provider.Search(context.Background(), search.Request{Query: "dolphins", Limit: 5})
+	require.NoError(t, err)
+	assert.Equal(t, "/v1/search", gotPath)
+	// The service authenticates with an HTTP bearer token, not a raw key.
+	assert.Equal(t, "Bearer s3cret", gotAuth)
+}
+
+func TestBuildScrappingServiceCustomHeaderSendsTheRawKey(t *testing.T) {
+	// A deployment that authenticates through its own header expects the key
+	// verbatim; prefixing "Bearer" onto it would break that deployment.
+	var gotCustom, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCustom = r.Header.Get("X-Api-Key")
+		gotAuth = r.Header.Get("Authorization")
+		writeSearchJSON(w)
+	}))
+	t.Cleanup(srv.Close)
+
+	provider, err := factory.Build(factory.Settings{
+		Provider: search.ProviderScrappingService,
+		ScrappingService: factory.ScrappingServiceSettings{
+			BaseURL:   srv.URL,
+			APIKey:    "s3cret",
+			APIHeader: "X-Api-Key",
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = provider.Search(context.Background(), search.Request{Query: "q"})
+	require.NoError(t, err)
+	assert.Equal(t, "s3cret", gotCustom)
+	assert.Empty(t, gotAuth)
+}
+
+func TestBuildScrappingServiceInvalidConfig(t *testing.T) {
 	_, err := factory.Build(factory.Settings{
-		Provider:         search.ProviderScrappingService,
-		ScrappingService: factory.ScrappingServiceSettings{BaseURL: "http://svc:8000"},
+		Provider: search.ProviderScrappingService,
 	})
 	require.Error(t, err)
-	assert.ErrorIs(t, err, factory.ErrProviderNotRegistered)
-	assert.True(t, factory.IsConfigError(err))
+	assert.ErrorIs(t, err, factory.ErrInvalidConfig)
+	assert.NotErrorIs(t, err, factory.ErrProviderNotRegistered)
 }
 
 func TestBuildUnknownProvider(t *testing.T) {
