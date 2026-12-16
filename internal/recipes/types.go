@@ -104,6 +104,18 @@ const (
 	// MaxQueryHint bounds one search query hint template.
 	MaxQueryHint = 256
 
+	// Input UI hints (v0.9): presentation-only fields that make a generated
+	// form friendly without changing what a run does. They are bounded
+	// tightly because they are rendered in the operator's page, and scanned
+	// like the rest of the recipe text because the scan is cheap and a form
+	// is no place to smuggle instructions.
+	//
+	// MaxInputLabel bounds one field label; MaxInputHint bounds a placeholder
+	// or an example; MaxInputGroup bounds a group heading.
+	MaxInputLabel = 80
+	MaxInputHint  = 256
+	MaxInputGroup = 40
+
 	// MaxUnits and MaxEntityFields bound the blueprint/entity structures.
 	MaxUnits       = 32
 	MaxEntityField = 32
@@ -192,6 +204,25 @@ type Input struct {
 
 	// Description is the human help text.
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+
+	// Label is the short display name of the field. The form falls back to
+	// the input's own name when it is unset (issue #182).
+	Label string `yaml:"label,omitempty" json:"label,omitempty"`
+
+	// Placeholder is text shown inside the empty control: the shape of the
+	// value, never its answer.
+	Placeholder string `yaml:"placeholder,omitempty" json:"placeholder,omitempty"`
+
+	// Example is a sample value, shown as help text under the field.
+	Example string `yaml:"example,omitempty" json:"example,omitempty"`
+
+	// Group is the section the field belongs to in a generated form; fields
+	// of one group render together, in declaration order.
+	Group string `yaml:"group,omitempty" json:"group,omitempty"`
+
+	// Multiline asks for a multi-line control. It applies to string inputs
+	// only (a date, an integer or an enum has no meaningful multi-line form).
+	Multiline bool `yaml:"multiline,omitempty" json:"multiline,omitempty"`
 
 	// Choices constrains string values to an enum.
 	Choices []string `yaml:"choices,omitempty" json:"choices,omitempty"`

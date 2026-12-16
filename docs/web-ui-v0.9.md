@@ -196,6 +196,7 @@ layer appears in the picker the moment the server lists it.
 | `type: int` | `<input type="number" step="1">` bounded by `min`/`max` |
 | `type: url` | `<input type="url">` |
 | `type: string`, `max > 256`, or a name ending in `_urls` | a `<textarea>` (`*_urls` takes one URL per line, and also accepts the space- and comma-separated forms the recipes document) |
+| `multiline: true` on a `string` input | a `<textarea>` (an optional UI hint — see below) |
 | anything else | `<input type="text">` |
 
 `description` becomes the field's help text, `required` is announced with
@@ -203,6 +204,16 @@ layer appears in the picker the moment the server lists it.
 opinion about dates and URLs would block the submit before the server got a
 word), and the declared bounds are written as content attributes so what the
 browser enforces and what a test can assert are the same thing.
+
+Five **optional UI hints** a recipe may declare decorate the same descriptor
+without touching it (issue #182): `label` (the display name; the input name
+split on `_` is the fallback), `placeholder` (the empty control's text; the
+shape the type implies is the fallback), `example` (appended to the help text),
+`group` (a heading, shared by *consecutive* inputs of one group so the field
+order the recipe declares survives) and `multiline`. `multiline()` is a
+trust-and-render check, not a second rule: the loader already rejects the
+combination that has no meaning, so anything unexpected falls back to the
+control the type asks for rather than contradicting the server.
 
 **The server is the verdict.** The client re-implements no rule:
 

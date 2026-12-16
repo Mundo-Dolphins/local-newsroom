@@ -41,6 +41,9 @@ inputs:
     type: week
     required: true
     description: NFL week number.
+    label: Week number
+    placeholder: 1-17
+    group: Edition
   - name: date
     type: date
     required: true
@@ -58,6 +61,8 @@ inputs:
     max: 10
   - name: source
     type: url
+    label: Source feed
+    example: A feed URL, one per run
 `)
 
 	// The author layer overrides the format and one input, and adds one.
@@ -83,6 +88,8 @@ inputs:
   - name: note
     type: string
     description: An optional note.
+    label: Note
+    multiline: true
 `)
 
 	// An editorial bundle contributing another author and a recipe of its own.
@@ -230,6 +237,52 @@ func TestRecipesForSelectedAuthorLayer(t *testing.T) {
 		}
 		if _, ok := inputByName(o.Inputs, "editor"); !ok {
 			t.Errorf("week-recap inputs = %+v, want the author-only input editor", o.Inputs)
+		}
+	}
+}
+
+// TestRecipeDetailCarriesTheOptionalUIHints covers issue #182: the hints a
+// recipe may declare reach the client untouched, and an input that declares
+// none answers with empty hints — the form's own fallbacks then apply.
+func TestRecipeDetailCarriesTheOptionalUIHints(t *testing.T) {
+	a := readAPIFixture(t, nil)
+
+	detail, err := a.Recipe("week-recap", "javi")
+	if err != nil {
+		t.Fatalf("Recipe: %v", err)
+	}
+	week, ok := inputByName(detail.Inputs, "week")
+	if !ok {
+		t.Fatalf("inputs = %+v", detail.Inputs)
+	}
+	if week.Label != "Week number" || week.Placeholder != "1-17" || week.Group != "Edition" {
+		t.Errorf("week hints = %+v, want the declared label, placeholder and group", week)
+	}
+	if week.Multiline {
+		t.Error("week.Multiline = true, want false: it was not declared")
+	}
+	source, _ := inputByName(detail.Inputs, "source")
+	if source.Label != "Source feed" || source.Example == "" {
+		t.Errorf("source hints = %+v, want the declared label and example", source)
+	}
+	// Backward compatibility: an input with no hints carries no hints.
+	date, _ := inputByName(detail.Inputs, "date")
+	if date.Label != "" || date.Placeholder != "" || date.Example != "" || date.Group != "" || date.Multiline {
+		t.Errorf("date hints = %+v, want every hint empty", date)
+	}
+	// The recipes list carries the same schema the detail does (the selector
+	// shows a recipe's own inputs), hints included.
+	list, err := a.Recipes("javi")
+	if err != nil {
+		t.Fatalf("Recipes: %v", err)
+	}
+	for _, o := range list {
+		if o.ID != "plain" {
+			continue
+		}
+		note, ok := inputByName(o.Inputs, "note")
+		if !ok || !note.Multiline || note.Label != "Note" {
+			t.Errorf("note input = %+v (ok=%v), want the declared multiline hint", note, ok)
 		}
 	}
 }

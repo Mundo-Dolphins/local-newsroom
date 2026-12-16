@@ -61,7 +61,7 @@ export function describeInput(input) {
     control = "number";
   } else if (type === "url") {
     control = "url";
-  } else if (urls || (max !== null && max > MULTILINE_MAX)) {
+  } else if (urls || multiline(def) || (max !== null && max > MULTILINE_MAX)) {
     control = "textarea";
     if (urls) kind = "urls";
   } else {
@@ -81,6 +81,11 @@ export function describeInput(input) {
     urls,
     label: labelFor(name, def),
     help: String(def.description || "").trim(),
+    // The hints the recipe declares (issue #182). They are decoration: the
+    // server owns validation, so nothing here may change what a value means.
+    example: String(def.example || "").trim(),
+    group: String(def.group || "").trim(),
+    multiline: multiline(def) && control === "textarea",
     required: Boolean(def.required),
     // A default seeds the control; the server still applies its own default
     // when the operator clears the field, so nothing is decided here.
@@ -93,6 +98,37 @@ export function describeInput(input) {
     placeholder: placeholderFor(kind, def),
     maxLength: control === "textarea" || control === "text" ? max : null,
   };
+}
+
+/**
+ * Whether the recipe asked for a multi-line control. The loader only allows
+ * it on a string input without choices, so this is a trust-and-render check,
+ * not a second rule: anything else falls back to the control the type asks
+ * for rather than quietly contradicting the server.
+ */
+export function multiline(def) {
+  return Boolean(def && def.multiline) && String((def && def.type) || "string") === "string";
+}
+
+/**
+ * Group a form's fields into the sections the recipe declared (issue #182),
+ * in declaration order.
+ *
+ * Only *consecutive* fields of one group form a section: a recipe's input
+ * order is part of its contract (required inputs first is a convention the
+ * engine relies on), so reordering fields to gather a group would be worse
+ * than repeating a heading. Fields with no group land in an untitled section
+ * and a form that declares no groups renders exactly as it did before.
+ */
+export function groupFields(fields) {
+  const out = [];
+  for (const field of Array.isArray(fields) ? fields : []) {
+    const group = String((field && field.group) || "");
+    const last = out[out.length - 1];
+    if (!last || last.group !== group) out.push({ group, fields: [] });
+    out[out.length - 1].fields.push(field);
+  }
+  return out;
 }
 
 /** Describe a recipe's whole input schema, in declaration order. */
@@ -137,8 +173,13 @@ function rowsFor(max, urls) {
   return max !== null && max > 1024 ? 5 : 3;
 }
 
-/** A placeholder that states the shape, never the answer. */
+/**
+ * A placeholder that states the shape, never the answer: the recipe's own hint
+ * when it declares one, otherwise the shape this kind of value has.
+ */
 function placeholderFor(kind, def) {
+  const declared = String((def && def.placeholder) || "").trim();
+  if (declared) return declared;
   if (kind === "week") return "1";
   // Deliberately scheme-less: TestNoExternalReferences rejects any asset that
   // mentions another origin, and a placeholder is prose, not a reference.

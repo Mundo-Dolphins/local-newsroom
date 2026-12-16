@@ -21,6 +21,7 @@ import {
   describeForm,
   emptyRequired,
   errorsByName,
+  groupFields,
   groupRecipes,
   localHint,
   providedInputs,
@@ -208,23 +209,30 @@ export function newRun(ctx) {
     applySourcePolicy(detail);
 
     const remembered = draft.inputs || {};
-    for (const spec of describeForm(detail.inputs)) {
-      const entry = dynamicField(spec);
-      entry.node.value = remembered[spec.name] ?? spec.value;
-      dynamic.push(entry);
-      refs.fields.append(entry.wrapper);
-      entry.node.addEventListener("input", () => {
-        touched.add(spec.name);
-        entry.local.textContent = localHint(spec, entry.node.value);
-        sync();
-        validate();
-      });
-      entry.node.addEventListener("change", () => {
-        touched.add(spec.name);
-        sync();
-        validate();
-      });
-      entry.node.addEventListener("blur", renderErrors);
+    // The recipe may group its inputs; the groups render in declaration order
+    // (core/form.js owns that rule, the view only paints the headings).
+    for (const section of groupFields(describeForm(detail.inputs))) {
+      if (section.group) {
+        refs.fields.append(el("h3", { className: "field-group", text: section.group }));
+      }
+      for (const spec of section.fields) {
+        const entry = dynamicField(spec);
+        entry.node.value = remembered[spec.name] ?? spec.value;
+        dynamic.push(entry);
+        refs.fields.append(entry.wrapper);
+        entry.node.addEventListener("input", () => {
+          touched.add(spec.name);
+          entry.local.textContent = localHint(spec, entry.node.value);
+          sync();
+          validate();
+        });
+        entry.node.addEventListener("change", () => {
+          touched.add(spec.name);
+          sync();
+          validate();
+        });
+        entry.node.addEventListener("blur", renderErrors);
+      }
     }
     sync();
     validate();
@@ -276,6 +284,7 @@ export function newRun(ctx) {
       "p",
       { className: "hint" },
       spec.help ? el("span", { className: "hint-base", text: spec.help }) : null,
+      spec.example ? el("span", { text: ` Example: ${spec.example}.` }) : null,
       spec.kind === "week" ? el("span", { text: ` Week number, ${spec.min}-${spec.max}.` }) : null,
       spec.urls ? el("span", { text: " One URL per line." }) : null,
       spec.pattern ? el("span", { text: ` Pattern: ${spec.pattern}.` }) : null,

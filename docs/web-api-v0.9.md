@@ -204,12 +204,21 @@ with every constraint.
   "topic_template": "Week Recap",
   "topic_derivation": "The topic is the recipe title plus every resolved input as name=value, sorted by input name.",
   "inputs": [
-    { "name": "week", "type": "week", "required": true, "description": "NFL week number." },
+    {
+      "name": "week",
+      "type": "week",
+      "required": true,
+      "description": "NFL week number.",
+      "label": "Week number",
+      "placeholder": "1-17",
+      "group": "Edition"
+    },
     { "name": "beat", "type": "string", "default": "dolphins", "choices": ["dolphins", "jets"] },
     { "name": "slug", "type": "string", "pattern": "^[a-z0-9-]+$" },
     { "name": "limit", "type": "int", "min": 1, "max": 10 },
     { "name": "when", "type": "date" },
-    { "name": "feed", "type": "url" }
+    { "name": "feed", "type": "url" },
+    { "name": "notes", "type": "string", "label": "Editor's note", "example": "Two games decided it.", "multiline": true }
   ]
 }
 ```
@@ -226,6 +235,17 @@ Input fields:
 | `choices` | the enum for a `string` input |
 | `pattern` | the regular expression a `string` must match |
 | `min` / `max` | numeric bounds (`week` defaults to 1..17; `string` bounds are lengths) |
+| `label` | **optional UI hint** (≤ 80 chars): the field's display name; a form falls back to the input name |
+| `placeholder` | **optional UI hint** (≤ 256): the shape of the value, never its answer |
+| `example` | **optional UI hint** (≤ 256): a sample value, shown as help text |
+| `group` | **optional UI hint** (≤ 40): the section the field belongs to |
+| `multiline` | **optional UI hint**: asks for a multi-line control (`string` inputs without `choices` only) |
+
+The five hint fields are **omitted when the recipe declares no hint**, so an
+unhinted input answers with exactly the JSON it always did
+([`recipes-v0.6.md` §3](recipes-v0.6.md) documents the bounds, the load-time
+checks and why they are part of the recipe hash). They are presentation only:
+they never reach a prompt, and they change no resolved value.
 
 `format_locked` tells the form whether the recipe fixes the output format
 (`output_format` set) or the run falls back to `default_format`.

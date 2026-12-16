@@ -64,7 +64,7 @@ Resolution merges at most two layers, **common → author**:
 |---|---|
 | `schema`, `id` | must match exactly in both layers |
 | `title`, `version`, `output_format`, `description` | author value wins when set |
-| `inputs` | merged by name; author wins per input |
+| `inputs` | merged by name; author wins per input (**hints included**: re-declaring an input replaces its whole definition, including its `description` and its UI hints) |
 | `source_policy` | field-level: author value wins per field |
 | `research.instructions` | concatenated (common, then author) |
 | `research.required_facts` | concatenated |
@@ -87,12 +87,12 @@ directory — a resumed run always executes the recipe it started with.
 ```yaml
 schema: "0.6.0"                # required; exactly "0.6.0"
 id: afc-east-weekly            # required; kebab-case; must equal the file name
-title: AFC East Weekly         # required in the merged document (max 200 chars)
-version: "1.0.0"               # optional; bounded identifier
+title: AFC East Weekly         # required in the merged document (max 120 chars)
+version: "1.0.0"               # optional; bounded identifier (max 64 chars)
 output_format: article         # optional; article | thread | hybrid
-description: Weekly recap...   # optional; max 1000 chars
+description: Weekly recap...   # optional; max 512 chars
 
-inputs:                        # 1..16 declared inputs
+inputs:                        # optional; unique names, each checked below
   - name: week                 # config-key identifier (mirrors a run config key)
     type: week                 # string | int | date | week | url
     required: true
@@ -102,6 +102,11 @@ inputs:                        # 1..16 declared inputs
     pattern: "^..."            # string: regular expression
     default: "7"               # must itself validate (coerced like a value)
     description: ...           # free text, bounded
+    label: Week number         # optional UI hint (max 80 chars)
+    placeholder: 1-17          # optional UI hint (max 256 chars)
+    example: Week 7 at the ... # optional UI hint (max 256 chars)
+    group: Edition             # optional UI hint (max 40 chars)
+    multiline: true            # optional; string inputs without choices only
 
 source_policy:                 # optional; every field only narrows the engine
   explicit_urls: optional      # required | optional | forbidden (enforced at run planning)
@@ -203,6 +208,51 @@ factual gate. Resolved values are bounded (≤32 entries, ≤8192 chars each) an
 are recorded in the manifest so a resume re-validates them against the
 recovered recipe.
 
+### UI hints on inputs (v0.9)
+
+An input may carry five optional **presentation-only** fields that make a
+generated form friendly without changing what a run does:
+
+| Field | Bound | What the form does with it |
+| --- | --- | --- |
+| `label` | 80 chars | the field's display name; **absent → the input name**, split on `_` (`game_date` → "Game Date") |
+| `placeholder` | 256 chars | text inside the empty control — the shape of the value, never its answer; **absent → the shape the type implies** (`1` for a week, `0` for an int) |
+| `example` | 256 chars | a sample value, shown as help text under the field |
+| `group` | 40 chars | the section the field belongs to; consecutive inputs of one group render under one heading |
+| `multiline` | bool | asks for a multi-line control |
+
+The rules that keep them decoration:
+
+- **They never reach a prompt.** The only recipe text a model sees is the
+  research instructions, the required facts, the (rendered) query hints and
+  search window, the blueprint unit titles and prompts, the dataset
+  declarations and the example documents. Hints are not in that set, and a
+  test enumerates the whole set to keep it that way
+  (`TestInputHintsNeverReachPromptMaterial`).
+- **They never reach a run.** The resolved input — name, value, provided — is
+  identical with and without hints, so the topic, the manifest's recipe
+  reference and every stage are unchanged.
+- **They are bounded and scanned** like the rest of the recipe text: an
+  oversized hint is a load-time error, and so is an instruction-override
+  phrase in a label. A generated form is a rendering of recipe text, and it is
+  scanned for the same attempts to override the engine a prompt is.
+- **`multiline` is string-only**, and not on an input that declares `choices`
+  (an enum renders a select, which already shows its whole value). Both are
+  load-time errors rather than silently ignored hints.
+- **They are part of the provenance hash.** `Recipe.Hash()` covers the whole
+  resolved document, so a recipe that adds or changes a hint records a
+  different hash. That is the honest answer: the hash identifies the *file*,
+  not the rendering of it, and a provenance record that quietly ignored part
+  of a recipe would be a worse provenance record. An input with **no** hints
+  marshals to exactly the JSON it did before, so a recipe that never uses
+  hints hashes to the same digest it always did, and existing runs and
+  manifests keep matching.
+
+The hints travel to clients through the same DTO the web form and
+`newsroom recipes show <id> --json` already use
+(`RecipeInputOption` → `GET /api/v1/recipes/{id}`); see
+[`web-ui.md`](web-ui.md) for what the generated form does with them.
+
 ## 4. How a recipe run executes
 
 | Stage | Recipe effect |
@@ -247,7 +297,9 @@ $ newsroom run --recipe <id> [--recipe-author NAME] [--input name=value ...]
 - `recipes list` shows the merged summaries (title, version, format, layer,
   inputs with required markers) and how to run one.
 - `recipes show` prints the resolved (merged) YAML exactly as the engine
-  executes it, with a short hash.
+  executes it, with a short hash; `recipes show <id> --json` prints the form
+  schema (the same object `GET /api/v1/recipes/{id}` serves, UI hints
+  included).
 - `run --recipe` with `--url`; the recipe's `explicit_urls` stance decides
   whether that is legal.
 - TUI: the new-run wizard gains a recipe selector (id + `name=value` inputs,
@@ -262,6 +314,9 @@ $ newsroom run --recipe <id> [--recipe-author NAME] [--input name=value ...]
   flows are unchanged (new config fields default to zero values).
 - Recipes without `datasets:` are unaffected: the field is optional and
   pre-existing recipe files load unchanged.
+- Recipes without UI hints are unaffected: every hint field is optional and
+  omitted from the wire format when unset, so an unhinted input serializes to
+  the same JSON (and hashes to the same digest) it did before.
 - Pre-existing workspaces, archives, and manifests load unchanged.
 
 **Non-goals of this issue**: no Mundo Dolphins-specific recipe ships in the

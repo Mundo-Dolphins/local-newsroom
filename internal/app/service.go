@@ -148,6 +148,18 @@ type RecipeInputOption struct {
 	Default string `json:"default,omitempty"`
 	// Description is the human help text.
 	Description string `json:"description,omitempty"`
+	// Label is the short display name of the field; a form falls back to the
+	// input's own name when it is empty (issue #182).
+	Label string `json:"label,omitempty"`
+	// Placeholder is text shown inside the empty control: the shape of the
+	// value, never its answer.
+	Placeholder string `json:"placeholder,omitempty"`
+	// Example is a sample value, shown as help text under the field.
+	Example string `json:"example,omitempty"`
+	// Group is the section the field belongs to in a generated form.
+	Group string `json:"group,omitempty"`
+	// Multiline asks for a multi-line control (string inputs only).
+	Multiline bool `json:"multiline,omitempty"`
 	// Choices constrains string values to an enum (nil when unconstrained).
 	Choices []string `json:"choices,omitempty"`
 	// Pattern is the regular expression string values must match ("" when
