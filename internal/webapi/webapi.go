@@ -102,6 +102,9 @@ type InfoResponse struct {
 	SearchConfigured bool `json:"search_configured"`
 	// SearchBaseURL is the configured search endpoint (never a credential).
 	SearchBaseURL string `json:"search_base_url,omitempty"`
+	// SearchProvider is the selected search backend (v0.10, issue #184):
+	// "searxng" or "scrapping-service".
+	SearchProvider string `json:"search_provider,omitempty"`
 	// DefaultFormat is the configured default output format ("" unset).
 	DefaultFormat string `json:"default_format,omitempty"`
 	// DefaultProfile is the configured profiles.name ("" unset).
@@ -314,6 +317,7 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 		LLMModel:         info.LLMModel,
 		SearchConfigured: info.SearchConfigured,
 		SearchBaseURL:    run.RedactSecrets(info.SearchBaseURL),
+		SearchProvider:   info.SearchProvider,
 		DefaultFormat:    info.OutputFormat,
 		DefaultProfile:   info.ProfilesDefault,
 		ProfilePreset:    info.ProfilePreset,

@@ -81,6 +81,10 @@ type Info struct {
 	SearchConfigured bool
 	// SearchBaseURL is the configured search endpoint (not a secret).
 	SearchBaseURL string
+	// SearchProvider is the selected search backend (v0.10, issue #184):
+	// "searxng" or "scrapping-service". "search configured" is derived from
+	// this provider's settings, not from search.base_url alone.
+	SearchProvider string
 
 	// OutputFormat is the configured default output format
 	// ("article", "thread", or "hybrid"; "" when unset).

@@ -129,9 +129,14 @@ type LLMSection struct {
 	Timeout *float64 `yaml:"timeout"`
 }
 
-// SearchSection configures SearXNG discovery.
+// SearchSection configures search discovery (v0.10: provider-selectable).
 type SearchSection struct {
+	// Provider selects the search backend: "searxng" (default) or
+	// "scrapping-service".
+	Provider *string `yaml:"provider"`
 	// BaseURL is the SearXNG instance URL (e.g. "http://raspberrypi:8080").
+	// For provider "searxng" this is the endpoint; other providers read
+	// their own section.
 	BaseURL *string `yaml:"base_url"`
 	// Language is the preferred result language (RFC 5646 tag).
 	Language *string `yaml:"language"`
@@ -143,6 +148,22 @@ type SearchSection struct {
 	ResultsPerQuery *int `yaml:"results_per_query"`
 	// MaxSources bounds returned candidates (0 = unlimited).
 	MaxSources *int `yaml:"max_sources"`
+	// APIKey references the environment variable holding the key.
+	APIKey *APIKey `yaml:"api_key"`
+	// APIHeader is the header name used to send the API key.
+	APIHeader *string `yaml:"api_header"`
+	// ScrappingService configures the scrapping-service backend.
+	ScrappingService *ScrappingServiceSection `yaml:"scrapping_service"`
+}
+
+// ScrappingServiceSection configures the scrapping-service search backend
+// (search.scrapping_service.*). The section is only consulted when
+// search.provider selects it.
+type ScrappingServiceSection struct {
+	// BaseURL is the service root URL (e.g. "http://localhost:8000").
+	BaseURL *string `yaml:"base_url"`
+	// Timeout is the request timeout in seconds.
+	Timeout *float64 `yaml:"timeout"`
 	// APIKey references the environment variable holding the key.
 	APIKey *APIKey `yaml:"api_key"`
 	// APIHeader is the header name used to send the API key.
@@ -592,4 +613,15 @@ func bstr(p *bool) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatBool(*p), true
+}
+
+// scrappingService returns the search.scrapping_service section as a value,
+// yielding the zero section when the config file omits it. The section is an
+// optional nested block, so every setting that reads it goes through here
+// instead of dereferencing the pointer directly.
+func (f File) scrappingService() ScrappingServiceSection {
+	if f.Search.ScrappingService == nil {
+		return ScrappingServiceSection{}
+	}
+	return *f.Search.ScrappingService
 }

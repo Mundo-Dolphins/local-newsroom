@@ -296,3 +296,24 @@ func (r *SearchResult) UnmarshalJSON(data []byte) error {
 
 // DefaultLimit is the default search limit when Request.Limit is not set.
 const DefaultLimit = 10
+
+// Provider names.
+//
+// These are the canonical values of the newsroom's `search.provider`
+// setting and the keys of the provider factory. They are declared here —
+// in the contract package both the configuration layer and every
+// provider adapter can see — so the setting vocabulary and the factory
+// registry can never drift apart.
+const (
+	// ProviderSearxNG selects a self-hosted SearXNG instance.
+	ProviderSearxNG = "searxng"
+
+	// ProviderScrappingService selects the scrapping-service search API,
+	// which routes to SearXNG, Camofox and other backends behind it.
+	ProviderScrappingService = "scrapping-service"
+)
+
+// ProviderNames lists every known provider name in display order.
+func ProviderNames() []string {
+	return []string{ProviderSearxNG, ProviderScrappingService}
+}
