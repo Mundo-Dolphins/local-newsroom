@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/fallback"
 )
 
 // ---------------------------------------------------------------------------
@@ -259,4 +262,264 @@ func TestScrappingServiceNotConfiguredIsAConfigError(t *testing.T) {
 	if !strings.Contains(hint, "scrapping_service.base_url") {
 		t.Errorf("hint = %q, want it to name the scrapping-service keys", hint)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Issue #186: the ordered fallback chain reaches the factory.
+// ---------------------------------------------------------------------------
+
+const chainConfigFile = `
+schema_version: 1
+search:
+  providers:
+    - scrapping-service
+    - searxng
+  base_url: http://searx.example:8080
+  fallback_threshold: 4
+  fallback_cool_down: 12
+  scrapping_service:
+    base_url: http://scraper.example:8000
+`
+
+// TestSearchSettingsMapsTheResolvedChain pins the translation from resolved
+// settings to the factory input: the order, and the breaker settings whose
+// units change on the way (the config is in seconds, the factory takes a
+// time.Duration).
+func TestSearchSettingsMapsTheResolvedChain(t *testing.T) {
+	r := &runResolved{
+		searchProviderChain:    search.ProviderScrappingService + "," + search.ProviderSearxNG,
+		searchFallbackTry:      4,
+		searchFallbackCoolDown: 12,
+		searchBaseURL:          "http://searx.example:8080",
+		searchScrappingURL:     "http://scraper.example:8000",
+	}
+	settings := r.searchSettings()
+
+	got := settings.EffectiveProviders()
+	want := []string{search.ProviderScrappingService, search.ProviderSearxNG}
+	if len(got) != len(want) {
+		t.Fatalf("chain = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("chain[%d] = %q, want %q (the order is the operator's intent)", i, got[i], want[i])
+		}
+	}
+	if settings.FallbackThreshold != 4 {
+		t.Errorf("threshold = %d, want 4", settings.FallbackThreshold)
+	}
+	if settings.FallbackCoolDown.Seconds() != 12 {
+		t.Errorf("cool-down = %v, want 12s", settings.FallbackCoolDown)
+	}
+}
+
+// TestResolvedChainBuildsAFallbackProvider is the acceptance test for #186's
+// "the fallback is transparent to internal/discovery": whatever the app hands
+// out satisfies search.Provider, and discovery cannot tell a chain from a
+// single backend.
+func TestResolvedChainBuildsAFallbackProvider(t *testing.T) {
+	a := newSearchApp(t, chainConfigFile, nil)
+
+	r, err := resolveRunConfigOverrides(a.Config(), nil)
+	if err != nil {
+		t.Fatalf("resolveRunConfigOverrides: %v", err)
+	}
+	settings := r.searchSettings()
+
+	provider, err := factory.Build(settings)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	chain, ok := provider.(*fallback.Provider)
+	if !ok {
+		t.Fatalf("provider is %T, want a fallback chain", provider)
+	}
+	if got, want := chain.Backends(), []string{search.ProviderScrappingService, search.ProviderSearxNG}; !reflect.DeepEqual(got, want) {
+		t.Errorf("backends = %v, want %v", got, want)
+	}
+
+	// The chain is a search.Provider, which is what discovery depends on.
+	_ = search.Provider(chain)
+}
+
+// TestInfoSearchProvidersReportsTheConfiguredOrder covers "the configured
+// order ... visible": every front end reads Info.SearchProviders.
+func TestInfoSearchProvidersReportsTheConfiguredOrder(t *testing.T) {
+	a := newSearchApp(t, chainConfigFile, nil)
+	info, err := a.Info()
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+
+	if !info.SearchConfigured {
+		t.Fatal("SearchConfigured = false, want true: every link of the chain is configured")
+	}
+	want := []string{search.ProviderScrappingService, search.ProviderSearxNG}
+	if !reflect.DeepEqual(info.SearchProviders, want) {
+		t.Errorf("SearchProviders = %v, want %v", info.SearchProviders, want)
+	}
+}
+
+func TestInfoSearchProvidersIsTheSelectedProviderWithoutAChain(t *testing.T) {
+	// Pre-v0.10 and single-provider configurations must not gain a chain.
+	a := newSearchApp(t, `
+schema_version: 1
+search:
+  base_url: http://searx.example:8080
+`, nil)
+	info, err := a.Info()
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+
+	if want := []string{search.ProviderSearxNG}; !reflect.DeepEqual(info.SearchProviders, want) {
+		t.Errorf("SearchProviders = %v, want %v", info.SearchProviders, want)
+	}
+}
+
+// TestSearchConfiguredRequiresEveryLinkOfTheChain pins the rule that a chain
+// is only usable when all of it is: Build refuses the whole chain otherwise,
+// so reporting it as configured would offer a run that fails at startup.
+func TestSearchConfiguredRequiresEveryLinkOfTheChain(t *testing.T) {
+	a := newSearchApp(t, `
+schema_version: 1
+search:
+  providers:
+    - scrapping-service
+    - searxng
+  base_url: http://searx.example:8080
+`, nil)
+	info, err := a.Info()
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if info.SearchConfigured {
+		t.Error("SearchConfigured = true with an unconfigured scrapping-service link")
+	}
+}
+
+// TestSearchConfigHintNamesTheWholeChain keeps the operator-facing hint
+// honest: with a chain configured, "set SEARXNG_BASE_URL" would be bad advice
+// for the link that is actually missing.
+func TestSearchConfigHintNamesTheWholeChain(t *testing.T) {
+	hint := searchConfigHint(factory.Settings{
+		Providers: []string{search.ProviderScrappingService, search.ProviderSearxNG},
+	})
+	if !strings.Contains(hint, search.ProviderScrappingService) || !strings.Contains(hint, search.ProviderSearxNG) {
+		t.Errorf("hint = %q, want it to name both backends", hint)
+	}
+
+	single := searchConfigHint(factory.Settings{SearxNG: factory.SearxNGSettings{BaseURL: "http://x"}})
+	if strings.Contains(single, search.ProviderScrappingService) {
+		t.Errorf("hint for a single backend mentions the chain: %q", single)
+	}
+}
+
+// TestChainIsRecordedInConfigShow is the acceptance test for #186's "the
+// configured order ... visible in `newsroom config show`": the order has to be
+// reported by the surface that reports every other setting.
+func TestChainIsRecordedInConfigShow(t *testing.T) {
+	a := newSearchApp(t, chainConfigFile, nil)
+
+	found := map[string]string{}
+	for _, entry := range a.Config().Effective(nil) {
+		found[entry.Key] = entry.Value
+	}
+
+	order, ok := found[config.SettingSearchProviders]
+	if !ok {
+		t.Fatalf("%s is missing from the effective configuration; keys: %d", config.SettingSearchProviders, len(found))
+	}
+	if want := search.ProviderScrappingService + "," + search.ProviderSearxNG; order != want {
+		t.Errorf("%s = %q, want %q", config.SettingSearchProviders, order, want)
+	}
+	if found[config.SettingSearchFallbackTry] != "4" {
+		t.Errorf("%s = %q, want 4", config.SettingSearchFallbackTry, found[config.SettingSearchFallbackTry])
+	}
+	if found[config.SettingSearchFallbackCoolDown] != "12" {
+		t.Errorf("%s = %q, want 12", config.SettingSearchFallbackCoolDown, found[config.SettingSearchFallbackCoolDown])
+	}
+}
+
+// TestChainIsRecordedInTheRunSnapshot is the acceptance test for #186's "the
+// configured order ... visible in the run record".
+func TestChainIsRecordedInTheRunSnapshot(t *testing.T) {
+	a := newSearchApp(t, chainConfigFile, nil)
+
+	snapshot, err := a.Config().Snapshot(nil)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	order, ok := snapshot.Get(config.SettingSearchProviders)
+	if !ok {
+		t.Fatal("the run snapshot does not record the configured chain")
+	}
+	if got := config.SplitProviders(order); !reflect.DeepEqual(got, []string{search.ProviderScrappingService, search.ProviderSearxNG}) {
+		t.Errorf("recorded chain = %v, want the configured order", got)
+	}
+}
+
+// TestChainServesADiscoveryShapedRequest exercises the chain the way discovery
+// does: a plain search.Request through a search.Provider, with the first
+// backend down.
+func TestChainServesADiscoveryShapedRequest(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"results":[],"metadata":{}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	a := newSearchApp(t, `
+schema_version: 1
+search:
+  providers:
+    - searxng
+    - scrapping-service
+  scrapping_service:
+    base_url: `+srv.URL+`
+`, nil)
+
+	// The SearXNG link points at a port nothing listens on.
+	r, err := resolveRunConfigOverrides(a.Config(), nil)
+	if err != nil {
+		t.Fatalf("resolveRunConfigOverrides: %v", err)
+	}
+	settings := r.searchSettings()
+	settings.SearxNG.BaseURL = "http://127.0.0.1:1"
+
+	provider, err := factory.Build(settings)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	resp, err := provider.Search(context.Background(), search.Request{Query: "dolphins", Limit: 5})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if got := resp.ProviderInfo[fallback.InfoProvider]; got != search.ProviderScrappingService {
+		t.Errorf("answering provider = %q, want scrapping-service", got)
+	}
+	if got := resp.ProviderInfo[fallback.InfoAttempted]; !strings.Contains(got, search.ProviderSearxNG) {
+		t.Errorf("attempted list = %q, want it to include the backend that failed", got)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !containsPath(paths, "/v1/search") {
+		t.Errorf("the fallback backend was never asked: %v", paths)
+	}
+}
+
+func containsPath(paths []string, want string) bool {
+	for _, p := range paths {
+		if p == want {
+			return true
+		}
+	}
+	return false
 }

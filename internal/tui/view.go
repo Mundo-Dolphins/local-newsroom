@@ -299,8 +299,10 @@ func (m Model) renderNew(height int) string {
 	if m.info.SearchConfigured {
 		// Name the backend as well as its endpoint (v0.10, issue #184): with
 		// provider selection the operator needs to know *which* backend the
-		// run will use, not just that some URL is set.
-		searchLine = fmt.Sprintf("Search:  %s (%s)", m.info.SearchBaseURL, m.info.SearchProvider)
+		// run will use, not just that some URL is set. A configured chain
+		// (issue #186) is shown in order, because the order is the operator's
+		// intent and the first reachable backend is the one that answers.
+		searchLine = fmt.Sprintf("Search:  %s (%s)", m.info.SearchBaseURL, strings.Join(m.info.SearchProviders, " -> "))
 	}
 	b.WriteString(stDim.Render(llmLine) + "\n")
 	b.WriteString(stDim.Render(searchLine) + "\n\n")

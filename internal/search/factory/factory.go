@@ -24,6 +24,17 @@
 // Registered: SearXNG (internal/search/searxng) and scrapping-service
 // (internal/search/scrappingservice).
 //
+// # Ordered fallback
+//
+// Settings.Providers names an ordered chain of backends (v0.10, issue #186).
+// When it holds more than one name, Build returns a fallback.Provider that
+// tries them in order and returns the first answer; when it holds one name or
+// none, Build returns that backend directly, so a configuration without a
+// fallback pays nothing for the layer. An explicitly configured chain is
+// built in full: a link that cannot be constructed fails the whole build,
+// because silently dropping it would make the configured order lie about what
+// a run actually does.
+//
 // # Usage
 //
 //	provider, err := factory.Build(factory.Settings{
@@ -39,6 +50,7 @@ import (
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/fallback"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/scrappingservice"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/searxng"
 )
@@ -113,6 +125,19 @@ type Settings struct {
 	// legacy configuration that only sets search.base_url working.
 	Provider string
 
+	// Providers is the ordered fallback chain (v0.10, issue #186). When it
+	// holds more than one name, Build returns a provider that tries them in
+	// order. When empty, the chain is just Provider — the pre-v0.10 behaviour.
+	Providers []string
+
+	// FallbackThreshold is how many consecutive availability failures open a
+	// backend's circuit breaker (0 uses the fallback package default).
+	FallbackThreshold int
+
+	// FallbackCoolDown is how long an open circuit stays open before one call
+	// is let through as a probe (0 uses the fallback package default).
+	FallbackCoolDown time.Duration
+
 	// SearxNG holds the SearXNG backend settings.
 	SearxNG SearxNGSettings
 
@@ -129,12 +154,50 @@ func (s Settings) EffectiveProvider() string {
 	return s.Provider
 }
 
-// Configured reports whether the selected provider has the settings it
+// EffectiveProviders returns the ordered fallback chain: the configured
+// chain, deduplicated and with empty entries dropped, or — when no chain is
+// configured — the single selected provider.
+//
+// Duplicates are dropped because re-trying the same backend twice in one
+// chain cannot help: it already failed, and its breaker is open by the time
+// the second copy would run.
+func (s Settings) EffectiveProviders() []string {
+	var chain []string
+	seen := make(map[string]bool, len(s.Providers))
+	for _, name := range s.Providers {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		chain = append(chain, name)
+	}
+	if len(chain) == 0 {
+		return []string{s.EffectiveProvider()}
+	}
+	return chain
+}
+
+// Configured reports whether every backend in the chain has the settings it
 // requires to be usable. It answers the "is search configured?" question
 // every front end (TUI, run wizard, web UI) used to derive from
 // search.base_url alone.
+//
+// A chain is only as usable as its least configured link: Build refuses the
+// whole chain when one link cannot be built, so "configured" has to mean the
+// same thing or the wizard would offer a run that then fails at startup.
 func (s Settings) Configured() bool {
-	switch s.EffectiveProvider() {
+	for _, name := range s.EffectiveProviders() {
+		if !s.providerConfigured(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// providerConfigured reports whether one named backend has what it needs.
+func (s Settings) providerConfigured(name string) bool {
+	switch name {
 	case search.ProviderSearxNG:
 		return s.SearxNG.BaseURL != ""
 	case search.ProviderScrappingService:
@@ -223,13 +286,41 @@ func authSchemeFor(header string) *string {
 	return &empty
 }
 
-// Build constructs the search.Provider selected by s.
+// Build constructs the search.Provider for s's ordered chain.
+//
+// The result is always a fallback.Provider, even when the chain holds a
+// single backend: "every search.Response records which provider answered" is
+// an invariant the rest of the code can rely on, and a single-backend run
+// then records its provenance the same way a chained one does. Wrapping one
+// backend costs a slice walk and does not add a request.
+//
+// A chain of several is tried in order until one answers; see fallback's
+// package documentation for when it falls back.
 //
 // The returned error always wraps either ErrInvalidConfig or
 // ErrProviderNotRegistered, so callers can classify it with errors.Is.
 func Build(s Settings) (search.Provider, error) {
-	name := s.EffectiveProvider()
+	chain := s.EffectiveProviders()
 
+	backends := make([]fallback.Backend, 0, len(chain))
+	for _, name := range chain {
+		provider, err := buildOne(s, name)
+		if err != nil {
+			// An explicitly configured chain is built in full. Dropping an
+			// unusable link would leave the operator believing a fallback they
+			// do not have, so the failure names the link instead.
+			return nil, err
+		}
+		backends = append(backends, fallback.Backend{Name: name, Provider: provider})
+	}
+
+	return fallback.New(backends,
+		fallback.Threshold(s.FallbackThreshold),
+		fallback.CoolDown(s.FallbackCoolDown)), nil
+}
+
+// buildOne constructs the single backend named name.
+func buildOne(s Settings, name string) (search.Provider, error) {
 	b, ok := builders[name]
 	if !ok {
 		if !knownProvider(name) {

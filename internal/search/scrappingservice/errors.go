@@ -104,6 +104,34 @@ func (e *ServiceError) Is(target error) bool {
 	return false
 }
 
+// Unavailable reports whether the failure is an availability problem, which
+// is the question a caller weighing another backend has to answer
+// (see search.Unavailable).
+//
+// Everything that describes the service rather than the request is an
+// availability problem: an unreachable transport, an upstream the service
+// could not reach or that answered nonsense, its own timeouts, a 429 telling
+// us to slow down, and "no provider available" — the last of those because
+// the newsroom may well have a backend the service does not know about.
+//
+// A 4xx that is not a 429 describes the request or the deployment's policy,
+// and a different backend will reach the same wall.
+func (e *ServiceError) Unavailable() bool {
+	switch e.Type {
+	case TypeTransport,
+		TypeProviderUnavailable,
+		TypeProviderTimeout,
+		TypeInvalidProviderResponse,
+		TypeTimeout,
+		TypeRateLimited,
+		TypeNoProviderAvailable:
+		return true
+	}
+	// A status outside the service's own vocabulary still tells us something:
+	// any 5xx is the service failing, not the request.
+	return e.Status >= 500
+}
+
 // IsType reports whether err is a ServiceError of the given type.
 func IsType(err error, typ ErrorType) bool {
 	var se *ServiceError

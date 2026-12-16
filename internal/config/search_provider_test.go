@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
@@ -274,4 +275,269 @@ func envNameOf(t *testing.T, key string) string {
 	i, ok := settingIndex[key]
 	require.True(t, ok, "unknown setting %q", key)
 	return Settings[i].EnvVar
+}
+
+// ---------------------------------------------------------------------------
+// Ordered fallback chain (issue #186)
+// ---------------------------------------------------------------------------
+
+// chainFile configures both backends and an ordered chain.
+const chainFile = `
+schema_version: 1
+search:
+  providers:
+    - scrapping-service
+    - searxng
+  base_url: http://raspberrypi:8080
+  fallback_threshold: 3
+  fallback_cool_down: 45
+  scrapping_service:
+    base_url: http://scraper:8000
+`
+
+func TestSearchProvidersResolvesTheConfiguredOrder(t *testing.T) {
+	// The order is the operator's intent and must survive resolution intact:
+	// the first entry is the preferred backend.
+	f, err := LoadBytes([]byte(chainFile), "test")
+	require.NoError(t, err)
+
+	cfg := New(f, "test")
+	cfg.Env = fakeEnv(nil)
+
+	got, source, err := cfg.Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, "scrapping-service,searxng", got, "the chain must keep the configured order")
+	assert.Equal(t, "config", source)
+
+	names := SplitProviders(got)
+	assert.Equal(t, []string{search.ProviderScrappingService, search.ProviderSearxNG}, names)
+}
+
+func TestSearchProvidersDefaultsToEmpty(t *testing.T) {
+	// No chain configured means the chain is search.provider alone, which is
+	// the pre-v0.10 behaviour. An invented default would silently add a
+	// fallback nobody asked for.
+	cfg := New(nil, "test")
+	cfg.Env = fakeEnv(nil)
+
+	got, source, err := cfg.Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, "", got)
+	assert.Equal(t, "unset", source)
+	assert.Nil(t, SplitProviders(got))
+}
+
+func TestSearchProvidersEnvironmentVariable(t *testing.T) {
+	cfg := New(nil, "test")
+	cfg.Env = fakeEnv(map[string]string{
+		"SEARCH_PROVIDERS": search.ProviderSearxNG + "," + search.ProviderScrappingService,
+	})
+
+	got, source, err := cfg.Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, search.ProviderSearxNG+","+search.ProviderScrappingService, got)
+	assert.Equal(t, "env:SEARCH_PROVIDERS", source)
+}
+
+func TestSearchProvidersYAMLListAndStringSpellTheSameThing(t *testing.T) {
+	// A YAML list and a comma-separated string have to be interchangeable,
+	// otherwise `config show` and the run record would disagree with the file.
+	list, err := LoadBytes([]byte("schema_version: 1\nsearch:\n  providers:\n    - searxng\n    - scrapping-service\n"), "test")
+	require.NoError(t, err)
+	csv, err := LoadBytes([]byte("schema_version: 1\nsearch:\n  providers: searxng,scrapping-service\n"), "test")
+	require.NoError(t, err)
+
+	a, _, err := New(list, "test").Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	b, _, err := New(csv, "test").Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+
+	assert.Equal(t, b, a, "a YAML list and a CSV string must resolve identically")
+	assert.Equal(t, search.ProviderSearxNG+","+search.ProviderScrappingService, a)
+}
+
+func TestSearchProvidersValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{"unknown backend", "searxng,no-such-provider", "not a search provider"},
+		{"repeated backend", "searxng,searxng", "repeats"},
+		{"empty entry", "searxng,,scrapping-service", "empty provider name"},
+		{"trailing separator", "searxng,", "empty provider name"},
+		{"valid chain", "scrapping-service,searxng", ""},
+		{"single backend", search.ProviderSearxNG, ""},
+		{"unset", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := New(nil, "test")
+			cfg.Env = fakeEnv(map[string]string{"SEARCH_PROVIDERS": tc.raw})
+			_, _, err := cfg.Resolve(SettingSearchProviders, Override{})
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, strings.ToLower(err.Error()), strings.ToLower(tc.wantErr))
+		})
+	}
+}
+
+func TestSearchProvidersRejectsAnUnknownNameInTheFile(t *testing.T) {
+	// The same validation applies whichever layer the value came from: an
+	// unknown name in the config file must not build a chain the factory
+	// would refuse at run time. Failing at load is earlier and cheaper than
+	// failing when the run starts.
+	_, err := LoadBytes([]byte("schema_version: 1\nsearch:\n  providers:\n    - searxng\n    - bogus\n"), "test")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bogus")
+	assert.Contains(t, err.Error(), SettingSearchProviders)
+}
+
+func TestSearchProvidersRejectsADuplicateInTheFile(t *testing.T) {
+	_, err := LoadBytes([]byte("schema_version: 1\nsearch:\n  providers:\n    - searxng\n    - searxng\n"), "test")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "repeats")
+}
+
+func TestSearchProvidersScalarInFileKeepsItsOrder(t *testing.T) {
+	// The scalar spelling is accepted because the env var and the flag only
+	// have that one, and an operator switching between them should not have
+	// to re-spell the value.
+	f, err := LoadBytes([]byte("schema_version: 1\nsearch:\n  providers: scrapping-service,searxng\n"), "test")
+	require.NoError(t, err)
+
+	got, source, err := New(f, "test").Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, "scrapping-service,searxng", got)
+	assert.Equal(t, "config", source)
+}
+
+func TestSearchProvidersNullInTheFileMeansUnset(t *testing.T) {
+	f, err := LoadBytes([]byte("schema_version: 1\nsearch:\n  providers:\n"), "test")
+	require.NoError(t, err)
+
+	got, source, err := New(f, "test").Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, "", got)
+	assert.Equal(t, "unset", source)
+}
+
+func TestSearchProvidersTrimsWhitespaceInTheFile(t *testing.T) {
+	f, err := LoadBytes([]byte("schema_version: 1\nsearch:\n  providers:\n    -  searxng \n    - scrapping-service\n"), "test")
+	require.NoError(t, err)
+
+	got, _, err := New(f, "test").Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, search.ProviderSearxNG+","+search.ProviderScrappingService, got)
+}
+
+func TestSplitProvidersTrimsAndDropsBlanks(t *testing.T) {
+	// The value has already been validated, but splitting must not hand the
+	// factory a blank link because of a stray space.
+	assert.Nil(t, SplitProviders("  "))
+	assert.Nil(t, SplitProviders(""))
+	assert.Equal(t, []string{"a", "b"}, SplitProviders(" a , b "))
+	assert.Equal(t, []string{"a"}, SplitProviders("a"))
+}
+
+func TestSearchFallbackSettingsHaveSaneDefaults(t *testing.T) {
+	// The breaker must be on by default. A chain with no breaker re-times-out
+	// on a down backend for every query in a run.
+	cfg := New(nil, "test")
+	cfg.Env = fakeEnv(nil)
+
+	try, source, err := cfg.Resolve(SettingSearchFallbackTry, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, "2", try)
+	assert.Equal(t, "default", source)
+
+	coolDown, source, err := cfg.Resolve(SettingSearchFallbackCoolDown, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, "30", coolDown)
+	assert.Equal(t, "default", source)
+}
+
+func TestSearchFallbackSettingsValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		setting string
+		env     string
+		wantErr bool
+	}{
+		{"threshold zero", SettingSearchFallbackTry, "0", true},
+		{"threshold above the ceiling", SettingSearchFallbackTry, "21", true},
+		{"threshold one", SettingSearchFallbackTry, "1", false},
+		{"threshold not a number", SettingSearchFallbackTry, "abc", true},
+		{"cool-down negative", SettingSearchFallbackCoolDown, "-1", true},
+		{"cool-down positive", SettingSearchFallbackCoolDown, "45", false},
+		{"cool-down not a number", SettingSearchFallbackCoolDown, "soon", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := New(nil, "test")
+			cfg.Env = fakeEnv(map[string]string{envFor(t, tc.setting): tc.env})
+			_, _, err := cfg.Resolve(tc.setting, Override{})
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// envFor returns the environment variable that feeds a setting, so the test
+// does not hard-code a name the registry might change.
+func envFor(t *testing.T, setting string) string {
+	t.Helper()
+	for i := range Settings {
+		if Settings[i].Name == setting {
+			require.NotEmpty(t, Settings[i].EnvVar)
+			return Settings[i].EnvVar
+		}
+	}
+	t.Fatalf("setting %q is not registered", setting)
+	return ""
+}
+
+func TestSearchChainIsVisibleInConfigShow(t *testing.T) {
+	// "the configured order and attempted-provider list are visible in
+	// `newsroom config show`": the order has to be reported by the same
+	// surface that reports the rest of the search settings.
+	f, err := LoadBytes([]byte(chainFile), "test")
+	require.NoError(t, err)
+
+	cfg := New(f, "test")
+	cfg.Env = fakeEnv(nil)
+
+	got, source, err := cfg.Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, "scrapping-service,searxng", got)
+	assert.Equal(t, "config", source)
+
+	// Every entry of the chain is a known provider, so a diagnostics command
+	// can render the order without re-validating it.
+	for _, name := range SplitProviders(got) {
+		assert.Contains(t, search.ProviderNames(), name)
+	}
+}
+
+func TestSearchChainRecordsInRunSnapshot(t *testing.T) {
+	// The run record has to carry the configured order (issue #186) and the
+	// answering provider (issue #187 records the latter from the response).
+	// The manifest key grammar is what constrains how the value is stored.
+	snapshot := run.ConfigSnapshot{}
+	require.NoError(t, snapshot.Set(SettingSearchProviders, "scrapping-service,searxng"))
+	require.NoError(t, snapshot.Set(SettingSearchFallbackTry, "3"))
+
+	order, ok := snapshot.Get(SettingSearchProviders)
+	require.True(t, ok)
+	assert.Equal(t, []string{search.ProviderScrappingService, search.ProviderSearxNG}, SplitProviders(order))
+
+	try, ok := snapshot.Get(SettingSearchFallbackTry)
+	require.True(t, ok)
+	assert.Equal(t, "3", try)
 }

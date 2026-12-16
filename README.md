@@ -341,6 +341,49 @@ Discovery results are identical in shape whichever provider served them: the
 same candidate URLs, ranks, titles, snippets and provenance. The only difference
 is the provider label recorded in the run's diagnostics.
 
+#### Ordered fallback across providers
+
+Name more than one provider and the run tries them in order until one answers:
+
+```bash
+export SEARCH_PROVIDERS="scrapping-service,searxng"
+export SCRAPPING_SERVICE_BASE_URL="http://mac-studio:8000"
+export SEARXNG_BASE_URL="http://raspberrypi:8080"
+```
+
+```yaml
+search:
+  providers:
+    - scrapping-service
+    - searxng
+  base_url: http://raspberrypi:8080
+  scrapping_service:
+    base_url: http://mac-studio:8000
+  fallback_threshold: 2      # consecutive failures that skip a backend
+  fallback_cool_down: 30     # seconds before it is tried again
+```
+
+The rules are deliberately narrow:
+
+- The **first provider that answers wins** — results are never merged across
+  providers, so a run's source list comes from one backend.
+- Only **availability** failures fall back: an unreachable host, a timeout, a
+  5xx, a 429. A rejected request (an empty query, a 403) is reported as-is,
+  because another backend would answer it the same way.
+- An **empty result set is an answer**, not an outage. A quiet topic does not
+  walk the whole chain.
+- A backend that fails `fallback_threshold` times in a row is **skipped** for
+  `fallback_cool_down` seconds, then re-probed once. Without this a down
+  backend is re-timed-out for every query in a run.
+- When every backend fails, the error **aggregates every failure** so the run
+  report shows what each one did.
+
+Search stays transparent to the rest of the pipeline: discovery asks for
+sources and gets them, whichever link answered. The response records which
+provider answered (`search_provider`) and the full order tried
+(`search_providers_attempted`), alongside the configured order in the run's
+configuration snapshot.
+
 #### Supplement mode (explicit URLs + discovered sources)
 
 ```bash
@@ -359,6 +402,7 @@ newsroom research \
 | `--topic`, `-t` | Yes | Research topic |
 | `--url`, `-u` | No (when using search) | URL to fetch (can be specified multiple times) |
 | `--search-provider` | No | Search backend: `searxng` (default) or `scrapping-service` |
+| `--search-providers` | No | Ordered fallback chain, tried in order until one answers (default: `SEARCH_PROVIDERS` / `search.providers`) |
 | `--search-base-url` | No (when using URLs) | Base URL of the selected provider (default: `SEARXNG_BASE_URL` / `SCRAPPING_SERVICE_BASE_URL`) |
 | `--search-language` | No | Search language (RFC 5646 tag, e.g., `en`, `en-US`) |
 | `--search-time-range` | No | Search time range (e.g., `last_week`, `last_month`) |
@@ -396,6 +440,9 @@ newsroom research \
 | `SEARXNG_API_KEY` | SearXNG API key (if instance requires authentication) |
 | `SEARXNG_API_HEADER` | SearXNG API header name |
 | `SEARCH_PROVIDER` | Search backend: `searxng` (default) or `scrapping-service` |
+| `SEARCH_PROVIDERS` | Ordered fallback chain, comma-separated (e.g. `scrapping-service,searxng`) |
+| `SEARCH_FALLBACK_THRESHOLD` | Consecutive availability failures that skip a backend (default: 2) |
+| `SEARCH_FALLBACK_COOL_DOWN` | Seconds a skipped backend stays skipped (default: 30) |
 | `SCRAPPING_SERVICE_BASE_URL` | scrapping-service base URL (required when it is the selected provider) |
 | `SCRAPPING_SERVICE_API_KEY` | scrapping-service bearer token (optional) |
 | `SCRAPPING_SERVICE_TIMEOUT` | scrapping-service request timeout in seconds (default: 30) |

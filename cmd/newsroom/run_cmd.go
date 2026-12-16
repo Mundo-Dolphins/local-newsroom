@@ -91,6 +91,7 @@ type runFlags struct {
 
 	// Search configuration.
 	searchProvider   string
+	searchProviders  string
 	searchBaseURL    string
 	searchLanguage   string
 	searchTimeRange  string
@@ -142,6 +143,7 @@ func init() {
 	f.Float64Var(&rf.llmTimeout, "llm-timeout", 120, "LLM request timeout in seconds (default: llm.timeout)")
 
 	f.StringVar(&rf.searchProvider, "search-provider", "", "search backend: searxng or scrapping-service (default: SEARCH_PROVIDER env or search.provider)")
+	f.StringVar(&rf.searchProviders, "search-providers", "", "ordered fallback chain, tried in order until one answers (default: SEARCH_PROVIDERS env or search.providers)")
 	f.StringVar(&rf.searchBaseURL, "search-base-url", "", "search backend base URL; applies to the selected provider (default: SEARXNG_BASE_URL env or search.base_url)")
 	f.StringVar(&rf.searchLanguage, "search-language", "", "search language (default: search.language, or --language)")
 	f.StringVar(&rf.searchTimeRange, "search-time-range", "", "search time range (default: search.time_range)")
@@ -184,6 +186,7 @@ func buildRunOverrides(cmd *cobra.Command) map[string]config.Override {
 		{config.SettingLLMAPIKey, "llm-api-key"},
 		{config.SettingLLMTimeout, "llm-timeout"},
 		{config.SettingSearchProvider, "search-provider"},
+		{config.SettingSearchProviders, "search-providers"},
 		{config.SettingSearchBaseURL, "search-base-url"},
 		{config.SettingSearchLanguage, "search-language"},
 		{config.SettingSearchTimeRange, "search-time-range"},

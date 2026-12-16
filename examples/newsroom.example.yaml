@@ -54,10 +54,27 @@ search:
   # Overridable with SEARCH_PROVIDER and `newsroom run --search-provider`.
   provider: searxng
 
+  # Ordered fallback chain (v0.10). The backends are tried in order until one
+  # answers; the first to answer wins and its results are never merged with
+  # another's. Leave this out and the chain is just `provider` above.
+  # Every link must be configured, or the run refuses to start rather than
+  # quietly dropping a fallback you think you have. A YAML list or a single
+  # comma-separated string both work.
+  # Overridable with SEARCH_PROVIDERS and `newsroom run --search-providers`.
+  #providers:
+  #  - scrapping-service
+  #  - searxng
+
+  # Circuit breaker for the chain: after this many consecutive availability
+  # failures (unreachable host, timeout, 5xx, 429) a backend is skipped for
+  # the cool-down, then re-probed once. Request-level rejections never trip
+  # it: they say nothing about whether the backend is up.
+  #fallback_threshold: 2   # 1-20
+  #fallback_cool_down: 30  # seconds
+
   # SearXNG server base URL, e.g. http://localhost:8080 or
   # http://search-host:8080 for a remote instance. Only read when
-  # provider is "searxng"; --search-base-url applies to whichever provider
-  # is selected.
+  # "searxng" is in the chain; --search-base-url applies to the head provider.
   base_url: http://localhost:8080
   language: en
   time_range: month      # day | week | month | year
@@ -69,9 +86,9 @@ search:
     env: SEARXNG_API_KEY
   api_header: X-Api-Key
 
-  # scrapping-service backend settings. Only read when provider is
-  # "scrapping-service". The credential is an environment reference, never
-  # a literal value; the key is sent as an HTTP bearer token.
+  # scrapping-service backend settings. Only read when it appears in the
+  # chain. The credential is an environment reference, never a literal
+  # value; the key is sent as an HTTP bearer token.
   scrapping_service:
     base_url: http://localhost:8000
     timeout: 30          # seconds

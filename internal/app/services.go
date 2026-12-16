@@ -10,6 +10,7 @@ import (
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/archive"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/archiverev"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor"
@@ -36,14 +37,19 @@ import (
 // is duplicated between front ends.
 
 type runResolved struct {
-	llmBaseURL      string
-	llmModel        string
-	llmAPIKey       string
-	llmTimeout      float64
-	searchProvider  string
-	searchBaseURL   string
-	searchLanguage  string
-	searchTimeRange string
+	llmBaseURL     string
+	llmModel       string
+	llmAPIKey      string
+	llmTimeout     float64
+	searchProvider string
+	// searchProviders is the resolved ordered fallback chain as configured
+	// (v0.10, issue #186); "" means the chain is just searchProvider.
+	searchProviderChain    string
+	searchFallbackTry      int
+	searchFallbackCoolDown float64
+	searchBaseURL          string
+	searchLanguage         string
+	searchTimeRange        string
 	// searchScrapping* are the scrapping-service backend settings
 	// (v0.10, issue #184); they are only consulted when searchProvider
 	// selects that backend.
@@ -98,7 +104,10 @@ func (r *runResolved) newLLMClient() *llm.OpenAICompatClient {
 // about which backend a run would use.
 func (r *runResolved) searchSettings() factory.Settings {
 	return factory.Settings{
-		Provider: r.searchProvider,
+		Provider:          r.searchProvider,
+		Providers:         config.SplitProviders(r.searchProviderChain),
+		FallbackThreshold: r.searchFallbackTry,
+		FallbackCoolDown:  time.Duration(r.searchFallbackCoolDown * float64(time.Second)),
 		SearxNG: factory.SearxNGSettings{
 			BaseURL:   r.searchBaseURL,
 			UserAgent: "local-newsroom/0.5",
@@ -116,6 +125,11 @@ func (r *runResolved) searchSettings() factory.Settings {
 // usable, so a "search is not configured" error points at the right keys
 // instead of always blaming search.base_url.
 func searchConfigHint(s factory.Settings) string {
+	// A chain names every backend it needs, so the hint lists them rather than
+	// guessing which one the operator forgot.
+	if chain := s.EffectiveProviders(); len(chain) > 1 {
+		return "configure every backend in search.providers (" + strings.Join(chain, ", ") + ")"
+	}
 	switch s.EffectiveProvider() {
 	case search.ProviderScrappingService:
 		return "set search.scrapping_service.base_url (or SCRAPPING_SERVICE_BASE_URL) " +

@@ -25,6 +25,9 @@ const (
 	SettingLLMAPIKey              = "llm.api_key"
 	SettingLLMTimeout             = "llm.timeout"
 	SettingSearchProvider         = "search.provider"
+	SettingSearchProviders        = "search.providers"
+	SettingSearchFallbackTry      = "search.fallback_threshold"
+	SettingSearchFallbackCoolDown = "search.fallback_cool_down"
 	SettingSearchBaseURL          = "search.base_url"
 	SettingSearchLanguage         = "search.language"
 	SettingSearchTimeRange        = "search.time_range"
@@ -184,6 +187,61 @@ func validateEnum(allowed ...string) validator {
 	}
 }
 
+// validateProviderList accepts an ordered list of provider names.
+//
+// The order is the whole point of the setting — it is the order backends are
+// tried — so it is preserved verbatim rather than sorted. A repeated name is
+// rejected rather than deduplicated: the chain would silently lose a link the
+// operator wrote down, and "searxng, searxng" is always a mistake.
+func validateProviderList(allowed ...string) validator {
+	return func(raw string) error {
+		if raw == "" {
+			return nil
+		}
+		seen := make(map[string]bool)
+		for _, item := range strings.Split(raw, ListSeparator) {
+			name := strings.TrimSpace(item)
+			if name == "" {
+				return fmt.Errorf("%q contains an empty provider name", raw)
+			}
+			if seen[name] {
+				return fmt.Errorf("%q repeats the provider %q; an ordered chain must not repeat a backend", raw, name)
+			}
+			seen[name] = true
+			known := false
+			for _, a := range allowed {
+				if name == a {
+					known = true
+					break
+				}
+			}
+			if !known {
+				return fmt.Errorf("%q is not a search provider; must be one of %s", name, strings.Join(allowed, ", "))
+			}
+		}
+		return nil
+	}
+}
+
+// SplitProviders splits a configured provider chain back into names.
+//
+// It is the inverse of the join the resolution chain performs, and it trims
+// whitespace so "searxng, scrapping-service" and "searxng,scrapping-service"
+// mean the same thing.
+func SplitProviders(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ListSeparator)
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if name := strings.TrimSpace(part); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // validatePathNoTraversal accepts a path with no ".." segments.
 //
 // Absolute, relative, and tilde-style paths are all accepted; only an actual
@@ -281,6 +339,31 @@ var Settings = []Setting{
 		kind:     kindString,
 		validate: validateEnum(search.ProviderNames()...),
 		file:     func(f File) (string, bool) { return str(f.Search.Provider) },
+	},
+	{
+		// SettingSearchProviders is the ordered fallback chain (issue #186).
+		// Unset, the chain is just search.provider — the pre-v0.10 behaviour.
+		Name:     SettingSearchProviders,
+		EnvVar:   "SEARCH_PROVIDERS",
+		kind:     kindString,
+		validate: validateProviderList(search.ProviderNames()...),
+		file:     func(f File) (string, bool) { return strs(f.Search.Providers) },
+	},
+	{
+		Name:     SettingSearchFallbackTry,
+		EnvVar:   "SEARCH_FALLBACK_THRESHOLD",
+		Default:  "2",
+		kind:     kindInt,
+		validate: validateIntRange(1, 20),
+		file:     func(f File) (string, bool) { return inum(f.Search.FallbackThreshold) },
+	},
+	{
+		Name:     SettingSearchFallbackCoolDown,
+		EnvVar:   "SEARCH_FALLBACK_COOL_DOWN",
+		Default:  "30",
+		kind:     kindFloat,
+		validate: validateSeconds,
+		file:     func(f File) (string, bool) { return fnum(f.Search.FallbackCoolDown) },
 	},
 	{
 		Name:     SettingSearchBaseURL,
