@@ -260,6 +260,9 @@ func (w *Writer) generate(ctx context.Context, verificationResult *contracts.Ver
 		return nil, fmt.Errorf("artifact claim reference validation failed: %w", err)
 	}
 
+	// Opt-in capture for dolphins-writer. Failures never affect generation.
+	_ = captureWriter(string(artifact.ArtifactType), req.SystemPrompt, userPrompt, json.RawMessage(resp.Content), w.model)
+
 	return artifact, nil
 }
 
