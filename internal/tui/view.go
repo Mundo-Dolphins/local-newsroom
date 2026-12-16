@@ -297,7 +297,10 @@ func (m Model) renderNew(height int) string {
 	}
 	searchLine := "Search:  not configured — automatic sources unavailable"
 	if m.info.SearchConfigured {
-		searchLine = fmt.Sprintf("Search:  %s", m.info.SearchBaseURL)
+		// Name the backend as well as its endpoint (v0.10, issue #184): with
+		// provider selection the operator needs to know *which* backend the
+		// run will use, not just that some URL is set.
+		searchLine = fmt.Sprintf("Search:  %s (%s)", m.info.SearchBaseURL, m.info.SearchProvider)
 	}
 	b.WriteString(stDim.Render(llmLine) + "\n")
 	b.WriteString(stDim.Render(searchLine) + "\n\n")

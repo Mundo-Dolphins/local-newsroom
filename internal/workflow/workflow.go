@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/planner"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
-	"github.com/Mundo-Dolphins/local-newsroom/internal/search/searxng"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/types"
 )
 
@@ -92,6 +93,12 @@ type Config struct {
 	// only (no explicit URLs) are used.
 	SupplementMode bool
 
+	// SearchProvider selects the search backend (v0.10, issue #184): "searxng"
+	// (the default, and the only value before v0.10) or "scrapping-service".
+	// An empty value means "searxng", so pre-v0.10 configurations are
+	// unaffected.
+	SearchProvider string
+
 	// SearchBaseURL is the base URL for the SearXNG search instance.
 	// Required when AutoDiscover is true. Can also be set via SEARXNG_BASE_URL.
 	SearchBaseURL string
@@ -113,6 +120,17 @@ type Config struct {
 	// SearchAPIHeader is the header name for SearXNG API key.
 	// Can also be set via SEARXNG_API_HEADER.
 	SearchAPIHeader string
+
+	// SearchScrappingURL is the scrapping-service root URL. Only read when
+	// SearchProvider selects that backend.
+	SearchScrappingURL string
+	// SearchScrappingTimeout is the scrapping-service request timeout in
+	// seconds (0 uses the factory default).
+	SearchScrappingTimeout float64
+	// SearchScrappingAPIKey is the resolved scrapping-service credential.
+	SearchScrappingAPIKey string
+	// SearchScrappingAPIHeader is the header carrying SearchScrappingAPIKey.
+	SearchScrappingAPIHeader string
 
 	// ArchiveConfig enables optional archive retrieval to supplement
 	// live web sources with historical archive chunks.
@@ -532,30 +550,9 @@ func (w *Workflow) getDiscoveryService() (discoveryService, error) {
 
 // buildDiscoveryServiceFromConfig constructs a discovery.Discovery from the config.
 func (w *Workflow) buildDiscoveryServiceFromConfig() (*discovery.Discovery, error) {
-	// Build SearXNG provider with config precedence: CLI flag -> env var -> default
-	searchBaseURL := w.config.SearchBaseURL
-	if searchBaseURL == "" {
-		searchBaseURL = os.Getenv("SEARXNG_BASE_URL")
-	}
-
-	if searchBaseURL == "" {
-		return nil, errors.New("no search base URL configured. Set SEARXNG_BASE_URL or use --search-base-url")
-	}
-
-	searchConfig := &searxng.Config{
-		BaseURL:         searchBaseURL,
-		HTTPTimeout:     30 * time.Second,
-		MaxResponseSize: 1024 * 1024,
-		UserAgent:       "local-newsroom/0.0.1",
-	}
-	// SearXNG API authentication, resolved upstream (CLI > env > config
-	// file > built-in defaults) and passed through unchanged. Secret values
-	// are never logged by the provider.
-	if w.config.SearchAPIKey != "" {
-		searchConfig.APIKey = w.config.SearchAPIKey
-	}
-	if w.config.SearchAPIHeader != "" {
-		searchConfig.APIHeader = w.config.SearchAPIHeader
+	settings := w.searchSettings()
+	if !settings.Configured() {
+		return nil, fmt.Errorf("no search base URL configured. %s", settingsHint(settings))
 	}
 
 	// Build LLM client for planner
@@ -592,20 +589,85 @@ func (w *Workflow) buildDiscoveryServiceFromConfig() (*discovery.Discovery, erro
 		return nil, fmt.Errorf("failed to create planner: %w", err)
 	}
 
-	// Validate and create SearXNG provider
-	if err := searchConfig.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid SearXNG configuration: %w", err)
-	}
-
-	provider, err := searxng.NewProvider(searchConfig)
+	// Validate and create the search provider through the factory: the
+	// workflow layer no longer knows which backend it is talking to.
+	provider, err := factory.Build(settings)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create SearXNG provider: %w", err)
+		return nil, fmt.Errorf("failed to create search provider: %w", err)
 	}
 
 	// Create discovery service
 	discService := discovery.NewDiscovery(plg, provider, w.config.DiscoveryConfig)
 
 	return discService, nil
+}
+
+// searchSettings maps the workflow configuration onto the search factory
+// input, applying the workflow's own environment fallbacks
+// (SEARXNG_BASE_URL and friends). It is the single place this layer turns
+// configuration into a backend selection (v0.10, issue #184).
+func (w *Workflow) searchSettings() factory.Settings {
+	provider := w.config.SearchProvider
+	if provider == "" {
+		if env := os.Getenv("SEARCH_PROVIDER"); env != "" {
+			provider = env
+		}
+	}
+
+	baseURL := w.config.SearchBaseURL
+	if baseURL == "" {
+		baseURL = os.Getenv("SEARXNG_BASE_URL")
+	}
+	apiHeader := w.config.SearchAPIHeader
+	if apiHeader == "" {
+		apiHeader = os.Getenv("SEARXNG_API_HEADER")
+	}
+
+	scrappingURL := w.config.SearchScrappingURL
+	if scrappingURL == "" {
+		scrappingURL = os.Getenv("SCRAPPING_SERVICE_BASE_URL")
+	}
+	scrappingHeader := w.config.SearchScrappingAPIHeader
+	if scrappingHeader == "" {
+		scrappingHeader = os.Getenv("SCRAPPING_SERVICE_API_HEADER")
+	}
+
+	timeout := w.config.SearchScrappingTimeout
+	if timeout <= 0 {
+		if raw := os.Getenv("SCRAPPING_SERVICE_TIMEOUT"); raw != "" {
+			if secs, err := strconv.ParseFloat(raw, 64); err == nil {
+				timeout = secs
+			}
+		}
+	}
+
+	return factory.Settings{
+		Provider: provider,
+		SearxNG: factory.SearxNGSettings{
+			BaseURL:         baseURL,
+			HTTPTimeout:     30 * time.Second,
+			MaxResponseSize: 1024 * 1024,
+			UserAgent:       "local-newsroom/0.0.1",
+			APIKey:          w.config.SearchAPIKey,
+			APIHeader:       apiHeader,
+		},
+		ScrappingService: factory.ScrappingServiceSettings{
+			BaseURL:     scrappingURL,
+			APIKey:      w.config.SearchScrappingAPIKey,
+			APIHeader:   scrappingHeader,
+			HTTPTimeout: time.Duration(timeout * float64(time.Second)),
+		},
+	}
+}
+
+// settingsHint names the settings that would make the selected backend
+// usable, keeping the "no search base URL configured" error actionable per
+// provider.
+func settingsHint(s factory.Settings) string {
+	if s.EffectiveProvider() == search.ProviderScrappingService {
+		return "Set SCRAPPING_SERVICE_BASE_URL (or search.scrapping_service.base_url)."
+	}
+	return "Set SEARXNG_BASE_URL or use --search-base-url."
 }
 
 // getLLMConfig returns LLM configuration from workflow config or environment.

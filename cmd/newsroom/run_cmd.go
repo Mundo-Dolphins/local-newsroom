@@ -40,7 +40,7 @@ rendered output is written to the run directory, and the summary says where.
 
 Source modes:
   - explicit:    --url (repeatable) only
-  - discovered:  --search-base-url (SearXNG) only
+  - discovered:  a configured search provider (--search-base-url) only
   - supplement:  --url and --search-base-url together
 
 Interrupt (Ctrl-C) cancels the run cleanly; re-run with --resume <run-id> to
@@ -50,9 +50,13 @@ continue from where it stopped.`,
     --url https://example.com/story1 --url https://example.com/story2 \
     --profile mundodolphins/javi --format article
 
-  # Automatic discovery via SearXNG, thread output
+  # Automatic discovery through the configured search provider, thread output
   newsroom run --topic "NFL Week 5 injury report" \
     --search-base-url http://raspberrypi:8080 --format thread
+
+  # Automatic discovery through scrapping-service instead of SearXNG
+  newsroom run --topic "NFL Week 5 injury report" \
+    --search-provider scrapping-service --format thread
 
   # Resume a run that was interrupted or failed
   newsroom run --resume <run-id>`,
@@ -86,6 +90,7 @@ type runFlags struct {
 	llmTimeout float64
 
 	// Search configuration.
+	searchProvider   string
 	searchBaseURL    string
 	searchLanguage   string
 	searchTimeRange  string
@@ -136,7 +141,8 @@ func init() {
 	f.StringVar(&rf.llmAPIKey, "llm-api-key", "", "LLM API key (default: OMLX_API_KEY env or llm.api_key)")
 	f.Float64Var(&rf.llmTimeout, "llm-timeout", 120, "LLM request timeout in seconds (default: llm.timeout)")
 
-	f.StringVar(&rf.searchBaseURL, "search-base-url", "", "SearXNG base URL (default: SEARXNG_BASE_URL env or search.base_url)")
+	f.StringVar(&rf.searchProvider, "search-provider", "", "search backend: searxng or scrapping-service (default: SEARCH_PROVIDER env or search.provider)")
+	f.StringVar(&rf.searchBaseURL, "search-base-url", "", "search backend base URL; applies to the selected provider (default: SEARXNG_BASE_URL env or search.base_url)")
 	f.StringVar(&rf.searchLanguage, "search-language", "", "search language (default: search.language, or --language)")
 	f.StringVar(&rf.searchTimeRange, "search-time-range", "", "search time range (default: search.time_range)")
 	f.IntVar(&rf.searchMaxQueries, "search-max-queries", 0, "maximum search queries to execute (default: search.max_queries)")
@@ -177,6 +183,7 @@ func buildRunOverrides(cmd *cobra.Command) map[string]config.Override {
 		{config.SettingLLMModel, "llm-model"},
 		{config.SettingLLMAPIKey, "llm-api-key"},
 		{config.SettingLLMTimeout, "llm-timeout"},
+		{config.SettingSearchProvider, "search-provider"},
 		{config.SettingSearchBaseURL, "search-base-url"},
 		{config.SettingSearchLanguage, "search-language"},
 		{config.SettingSearchTimeRange, "search-time-range"},

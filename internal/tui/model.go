@@ -1264,11 +1264,11 @@ func (m Model) wizardServiceError(intent NewRunIntent) string {
 	switch intent.SourceMode {
 	case ModeAuto, ModeSupplement:
 		if !m.info.SearchConfigured {
-			return "automatic sources require a search endpoint (search.base_url is not configured)"
+			return "automatic sources require a search endpoint (the selected search provider is not configured)"
 		}
 	}
 	if intent.FollowUp && !m.info.SearchConfigured {
-		return "follow-up requires a search endpoint (search.base_url is not configured)"
+		return "follow-up requires a search endpoint (the selected search provider is not configured)"
 	}
 	return ""
 }

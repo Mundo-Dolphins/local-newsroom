@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
 )
 
 // ---------------------------------------------------------------------------
@@ -21,18 +22,24 @@ const (
 	SettingLLMBaseURL = "llm.base_url"
 	SettingLLMModel   = "llm.model"
 	// #nosec G101 -- setting-name constant, not a credential value
-	SettingLLMAPIKey        = "llm.api_key"
-	SettingLLMTimeout       = "llm.timeout"
-	SettingSearchBaseURL    = "search.base_url"
-	SettingSearchLanguage   = "search.language"
-	SettingSearchTimeRange  = "search.time_range"
-	SettingSearchMaxQueries = "search.max_queries"
-	SettingSearchResults    = "search.results_per_query"
-	SettingSearchMaxSources = "search.max_sources"
-	SettingSearchAPIKey     = "search.api_key"
-	SettingSearchAPIHeader  = "search.api_header"
-	SettingEmbeddingBaseURL = "embedding.base_url"
-	SettingEmbeddingModel   = "embedding.model"
+	SettingLLMAPIKey              = "llm.api_key"
+	SettingLLMTimeout             = "llm.timeout"
+	SettingSearchProvider         = "search.provider"
+	SettingSearchBaseURL          = "search.base_url"
+	SettingSearchLanguage         = "search.language"
+	SettingSearchTimeRange        = "search.time_range"
+	SettingSearchMaxQueries       = "search.max_queries"
+	SettingSearchResults          = "search.results_per_query"
+	SettingSearchMaxSources       = "search.max_sources"
+	SettingSearchAPIKey           = "search.api_key"
+	SettingSearchAPIHeader        = "search.api_header"
+	SettingSearchScrappingURL     = "search.scrapping_service.base_url"
+	SettingSearchScrappingTimeout = "search.scrapping_service.timeout"
+	// #nosec G101 -- setting-name constant, not a credential value
+	SettingSearchScrappingAPIKey    = "search.scrapping_service.api_key"
+	SettingSearchScrappingAPIHeader = "search.scrapping_service.api_header"
+	SettingEmbeddingBaseURL         = "embedding.base_url"
+	SettingEmbeddingModel           = "embedding.model"
 	// #nosec G101 -- setting-name constant, not a credential value
 	SettingEmbeddingAPIKey      = "embedding.api_key"
 	SettingEmbeddingTimeout     = "embedding.timeout"
@@ -268,6 +275,14 @@ var Settings = []Setting{
 		file:     func(f File) (string, bool) { return fnum(f.LLM.Timeout) },
 	},
 	{
+		Name:     SettingSearchProvider,
+		EnvVar:   "SEARCH_PROVIDER",
+		Default:  search.ProviderSearxNG,
+		kind:     kindString,
+		validate: validateEnum(search.ProviderNames()...),
+		file:     func(f File) (string, bool) { return str(f.Search.Provider) },
+	},
+	{
 		Name:     SettingSearchBaseURL,
 		EnvVar:   "SEARXNG_BASE_URL",
 		kind:     kindString,
@@ -327,6 +342,37 @@ var Settings = []Setting{
 		kind:     kindString,
 		validate: validateAny,
 		file:     func(f File) (string, bool) { return str(f.Search.APIHeader) },
+	},
+	{
+		Name:     SettingSearchScrappingURL,
+		EnvVar:   "SCRAPPING_SERVICE_BASE_URL",
+		kind:     kindString,
+		validate: validateURL,
+		file:     func(f File) (string, bool) { return str(f.scrappingService().BaseURL) },
+	},
+	{
+		Name:     SettingSearchScrappingTimeout,
+		EnvVar:   "SCRAPPING_SERVICE_TIMEOUT",
+		Default:  "30",
+		kind:     kindFloat,
+		validate: validateSeconds,
+		file:     func(f File) (string, bool) { return fnum(f.scrappingService().Timeout) },
+	},
+	{
+		Name:     SettingSearchScrappingAPIKey,
+		EnvVar:   "SCRAPPING_SERVICE_API_KEY",
+		Secret:   true,
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return apiKeyEnv(f.scrappingService().APIKey) },
+	},
+	{
+		Name:     SettingSearchScrappingAPIHeader,
+		EnvVar:   "SCRAPPING_SERVICE_API_HEADER",
+		Default:  "Authorization",
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return str(f.scrappingService().APIHeader) },
 	},
 	{
 		Name:     SettingEmbeddingBaseURL,
@@ -915,6 +961,15 @@ func (c *Config) TextReport(overrides map[string]Override) string {
 	}
 
 	currentSection := ""
+	// The key column widens to fit the longest setting name, so a long
+	// nested key (search.scrapping_service.base_url) cannot push the value
+	// and source columns out of alignment for every other row.
+	keyWidth := 22
+	for _, e := range c.Effective(overrides) {
+		if n := len(e.Key) + 1; n > keyWidth {
+			keyWidth = n
+		}
+	}
 	for _, e := range c.Effective(overrides) {
 		section := strings.SplitN(e.Key, ".", 2)[0]
 		if section != currentSection {
@@ -925,7 +980,7 @@ func (c *Config) TextReport(overrides map[string]Override) string {
 		if display == "" {
 			display = "(unset)"
 		}
-		fmt.Fprintf(&b, "    %-22s %-44s (%s)\n", e.Key, display, e.Source)
+		fmt.Fprintf(&b, "    %-*s %-44s (%s)\n", keyWidth, e.Key, display, e.Source)
 	}
 	return b.String()
 }
