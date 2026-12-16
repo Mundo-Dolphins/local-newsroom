@@ -308,13 +308,15 @@ func TestSearchProviderInfoCarriesServiceMetadata(t *testing.T) {
 	resp, err := provider.Search(context.Background(), search.Request{Query: "q"})
 	require.NoError(t, err)
 
-	assert.Equal(t, "camofox", resp.ProviderInfo["provider"])
-	assert.Equal(t, "searxng, camofox", resp.ProviderInfo["providers_attempted"])
-	assert.Equal(t, "true", resp.ProviderInfo["fallback_occurred"])
-	assert.Equal(t, "true", resp.ProviderInfo["from_cache"])
-	assert.Equal(t, "true", resp.ProviderInfo["stale"])
-	assert.Equal(t, "128", resp.ProviderInfo["elapsed_ms"])
-	assert.Equal(t, "searxng timed out", resp.ProviderInfo["warnings"])
+	// The keys are the contract's vocabulary, not the service's wire names:
+	// a consumer reads provenance in one vocabulary whichever backend answered.
+	assert.Equal(t, "camofox", resp.ProviderInfo[search.InfoProvider])
+	assert.Equal(t, "searxng, camofox", resp.ProviderInfo[search.InfoAttempted])
+	assert.Equal(t, "true", resp.ProviderInfo[search.InfoFallback])
+	assert.Equal(t, "true", resp.ProviderInfo[search.InfoFromCache])
+	assert.Equal(t, "true", resp.ProviderInfo[search.InfoStale])
+	assert.Equal(t, "128", resp.ProviderInfo[search.InfoElapsedMS])
+	assert.Equal(t, "searxng timed out", resp.ProviderInfo[search.InfoWarnings])
 	assert.Equal(t, "time_range", resp.ProviderInfo["degraded_capabilities"])
 }
 

@@ -18,6 +18,7 @@ v0.6 site & social publication guide: [`docs/operator-guide-v0.6.md`](docs/opera
 v0.7 editorial memory & learning loop guide: [`docs/memory-and-learning-v0.7.md`](docs/memory-and-learning-v0.7.md)
 v0.9 web API & embedded web UI: [`docs/web-api-v0.9.md`](docs/web-api-v0.9.md), [`docs/web-ui-v0.9.md`](docs/web-ui-v0.9.md)
 v0.9 web UI operator guide (setup, flags, security, troubleshooting): [`docs/web-ui.md`](docs/web-ui.md)
+v0.10 search providers (selection, fallback, authentication, provenance): [`docs/search-providers.md`](docs/search-providers.md)
 
 ## Configuration
 
@@ -296,6 +297,9 @@ newsroom research \
 ```
 
 #### Automatic discovery via SearXNG
+
+Full search-provider guide — selecting a backend, ordering a fallback chain,
+authenticating it, what a run records, and troubleshooting: [`docs/search-providers.md`](docs/search-providers.md).
 
 ```bash
 # Using CLI flag
