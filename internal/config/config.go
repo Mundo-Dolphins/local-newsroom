@@ -136,8 +136,8 @@ type LLMSection struct {
 
 // SearchSection configures search discovery (v0.10: provider-selectable).
 type SearchSection struct {
-	// Provider selects the search backend: "searxng" (default) or
-	// "scrapping-service".
+	// Provider selects the search backend: "searxng" (default),
+	// "scrapping-service", "brave" or "mojeek".
 	Provider *string `yaml:"provider"`
 	// Providers is the ordered fallback chain (v0.10, issue #186): the
 	// backends tried in order until one answers. When absent, the chain is
@@ -170,6 +170,68 @@ type SearchSection struct {
 	APIHeader *string `yaml:"api_header"`
 	// ScrappingService configures the scrapping-service backend.
 	ScrappingService *ScrappingServiceSection `yaml:"scrapping_service"`
+	// Brave configures the Brave Search API backend.
+	Brave *BraveSection `yaml:"brave"`
+	// Mojeek configures the Mojeek Search API backend.
+	Mojeek *MojeekSection `yaml:"mojeek"`
+}
+
+// BraveSection configures the Brave Search API backend (search.brave.*).
+//
+// Brave is a hosted, paid service: every request is billed against the
+// operator's subscription. It is therefore never in a default chain — an
+// operator has to select it — and the credential is required rather than
+// optional, so a run cannot silently fail at the first search.
+type BraveSection struct {
+	// APIKey references the environment variable holding the subscription
+	// token.
+	APIKey *APIKey `yaml:"api_key"`
+	// BaseURL overrides the API host. Only needed to point the adapter at a
+	// proxy.
+	BaseURL *string `yaml:"base_url"`
+	// Timeout is the request timeout in seconds.
+	Timeout *float64 `yaml:"timeout"`
+	// Country is the two-letter country to target results at (default "US").
+	// Brave accepts "ALL" for worldwide.
+	Country *string `yaml:"country"`
+	// SafeSearch is the moderation level: "off", "moderate" or "strict".
+	SafeSearch *string `yaml:"safe_search"`
+	// ResultsPerPage is results per billable request (1-20).
+	ResultsPerPage *int `yaml:"results_per_page"`
+	// MaxPages caps the billable requests one search may make. It is a cost
+	// bound: a large results_per_query on Brave costs several requests.
+	MaxPages *int `yaml:"max_pages"`
+}
+
+// MojeekSection configures the Mojeek Search API backend (search.mojeek.*).
+//
+// Like Brave, Mojeek is a hosted, paid service that bills per request, and
+// is never in a default chain.
+type MojeekSection struct {
+	// APIKey references the environment variable holding the API key.
+	APIKey *APIKey `yaml:"api_key"`
+	// BaseURL overrides the API host.
+	BaseURL *string `yaml:"base_url"`
+	// Timeout is the request timeout in seconds.
+	Timeout *float64 `yaml:"timeout"`
+	// Language restricts results to an ISO 639-1 language. The run's own
+	// language normally governs; this is the fallback for a configuration that
+	// sets no per-query language.
+	Language *string `yaml:"language"`
+	// RestrictLanguage restricts results to Language rather than merely
+	// favouring it. It defaults to true: a boost still returns other languages
+	// when the restricted set is thin, and a source list containing pages the
+	// operator cannot read is worse than a shorter one. Setting it to false
+	// restores Mojeek's own recommended behaviour (a strong language boost).
+	RestrictLanguage *bool `yaml:"restrict_language"`
+	// SafeSearch turns adult filtering on.
+	SafeSearch *bool `yaml:"safe_search"`
+	// ResultsPerPage is results per billable request (1-100). The default is
+	// the cap of Mojeek's lowest plan, because a higher value is rejected
+	// rather than truncated on a lower plan.
+	ResultsPerPage *int `yaml:"results_per_page"`
+	// MaxPages caps the billable requests one search may make.
+	MaxPages *int `yaml:"max_pages"`
 }
 
 // ScrappingServiceSection configures the scrapping-service search backend
@@ -699,4 +761,22 @@ func (f File) scrappingService() ScrappingServiceSection {
 		return ScrappingServiceSection{}
 	}
 	return *f.Search.ScrappingService
+}
+
+// brave returns the search.brave section as a value, yielding the zero
+// section when the config file omits it.
+func (f File) brave() BraveSection {
+	if f.Search.Brave == nil {
+		return BraveSection{}
+	}
+	return *f.Search.Brave
+}
+
+// mojeek returns the search.mojeek section as a value, yielding the zero
+// section when the config file omits it.
+func (f File) mojeek() MojeekSection {
+	if f.Search.Mojeek == nil {
+		return MojeekSection{}
+	}
+	return *f.Search.Mojeek
 }

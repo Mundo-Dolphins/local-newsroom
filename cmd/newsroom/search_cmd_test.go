@@ -314,3 +314,100 @@ func TestSearchCheckDefaultsAreSane(t *testing.T) {
 	_ = config.SettingSearchProvider
 	_ = context.Background
 }
+
+// TestSearchCheckSupportsThePaidBackends covers the requirement that
+// "newsroom search check" works for the providers issue #191 added.
+//
+// Both hosted backends publish no health or readiness endpoint, so the check
+// has no self-report to read and must say so rather than print an empty
+// section: silence there would read as "the service reported nothing wrong"
+// when the truth is "the service was never asked". The real search call is
+// the evidence instead.
+func TestSearchCheckSupportsThePaidBackends(t *testing.T) {
+	brave := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Subscription-Token") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"search","web":{"results":[` +
+			`{"title":"t","url":"https://e.com/1","description":"d"}]}}`))
+	}))
+	t.Cleanup(brave.Close)
+
+	mojeek := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"response":{"status":"OK","head":{"results":1,"return":1},` +
+			`"results":[{"url":"https://e.com/1","title":"t","desc":"d","pdate":1796000000}]}}`))
+	}))
+	t.Cleanup(mojeek.Close)
+
+	cfg := writeSearchConfig(t, `search:
+  provider: brave
+  brave:
+    api_key:
+      env: NEWSROOM_TEST_BRAVE_KEY
+    base_url: `+brave.URL+`
+  mojeek:
+    api_key:
+      env: NEWSROOM_TEST_MOJEEK_KEY
+    base_url: `+mojeek.URL+`
+`)
+	t.Setenv("NEWSROOM_TEST_BRAVE_KEY", "bsk_live_check-test")
+	t.Setenv("NEWSROOM_TEST_MOJEEK_KEY", "mj_check-test")
+
+	for _, name := range []string{search.ProviderBrave, search.ProviderMojeek} {
+		t.Run(name, func(t *testing.T) {
+			out, code, err := runSearchCheck(t,
+				"search", "check", "--provider", name,
+				"--config", cfg, "--workspace-root", t.TempDir())
+			if code != 0 || err != nil {
+				t.Fatalf("code = %d, err = %v\n%s", code, err, out)
+			}
+			if !strings.Contains(out, "search is usable") {
+				t.Errorf("output = %q", out)
+			}
+			// The credential must not appear in the report or the state file,
+			// and Mojeek's travels in a query parameter that net/http quotes
+			// back inside transport errors, so this is worth asserting per
+			// backend rather than once.
+			if strings.Contains(out, "check-test") {
+				t.Errorf("the output leaked the credential:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestSearchCheckNamesARefusedPaidCredential separates "the account is wrong"
+// from "the service is down". For a paid backend the first is the common case,
+// and the fix is different in each: no amount of retrying helps a rejected
+// subscription token.
+func TestSearchCheckNamesARefusedPaidCredential(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"type":"ErrorResponse","error":{"code":"SUBSCRIPTION_NOT_FOUND","status":401,"detail":"Invalid subscription token"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := writeSearchConfig(t, `search:
+  provider: brave
+  brave:
+    api_key:
+      env: NEWSROOM_TEST_BRAVE_KEY
+    base_url: `+srv.URL+`
+`)
+	t.Setenv("NEWSROOM_TEST_BRAVE_KEY", "bsk_live_wrong")
+
+	out, code, _ := runSearchCheck(t,
+		"search", "check", "--config", cfg, "--workspace-root", t.TempDir())
+	if code != exitCodeSearchUnusable {
+		t.Fatalf("code = %d, want a failure\n%s", code, out)
+	}
+	if !strings.Contains(out, search.ProviderBrave) {
+		t.Errorf("output should name the backend:\n%s", out)
+	}
+	if !strings.Contains(strings.ToLower(out), "credential") && !strings.Contains(out, "auth") {
+		t.Errorf("output should point at the credential:\n%s", out)
+	}
+}

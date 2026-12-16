@@ -13,6 +13,7 @@ import { api, store, reportLiveStatus } from "/assets/core/context.js";
 import { createRouter, linkInterceptor, browserEnv } from "/assets/core/router.js";
 import { Prefs } from "/assets/core/store.js";
 import { routes } from "/assets/routes.js";
+import { INFO_UNAVAILABLE, searchStatusLabel } from "/assets/core/status.js";
 
 const env = browserEnv();
 const outlet = document.getElementById("main");
@@ -117,32 +118,9 @@ async function loadStatus() {
       ),
     );
   } catch (error) {
-    mount(statusBar, el("span", { className: "status-item warn", text: "Info unavailable" }));
+    mount(statusBar, el("span", { className: "status-item warn", text: INFO_UNAVAILABLE }));
     console.error("info", error);
   }
-}
-
-/**
- * Label the search environment item in the status bar.
- *
- * It names the backend a run would use and, when a check has been recorded,
- * whether that backend passed it. "Configured" and "working" are different
- * claims, and the bar is where an operator looks before starting a run.
- *
- * @param {object} info the /api/v1/info payload
- * @returns {string} the label
- */
-function searchStatusLabel(info) {
-  if (!info.search_configured) return "Search not configured";
-  const provider = info.search_provider || "search";
-  const check = info.search_check;
-  if (!check) return `Search ${provider} configured`;
-  if (check.ok) {
-    const note = check.status && check.status !== "ok" ? `, ${check.status}` : "";
-    return `Search ${provider} checked ok${note}`;
-  }
-  const status = check.status ? ` (${check.status})` : "";
-  return `Search ${provider} check failed${status}`;
 }
 
 loadStatus();

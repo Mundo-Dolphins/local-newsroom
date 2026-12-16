@@ -128,8 +128,8 @@ explicitly. See [section 7](#7-security).
 ### `GET /api/v1/info`
 
 The environment the app shell shows: whether the LLM and search backends are
-usable (which gates the follow-up toggle), the configured defaults, and the
-preselection a form should use.
+usable (which gates the follow-up toggle), whether the search chain **bills per
+request**, the configured defaults, and the preselection a form should use.
 
 ```json
 {
@@ -146,6 +146,12 @@ preselection a form should use.
   "recipes": [ { "id": "week-recap", "title": "Week Recap", "inputs": [] } ]
 }
 ```
+
+`search_paid` is **omitted when false**, which is the common case: it appears
+only when the selected chain includes a backend that bills per request, so a
+client can put "this run costs money" next to the start button without knowing
+which providers those are. It is derived from the provider names, never from a
+credential, so an unselected paid backend does not set it.
 
 `profile_preset` is the publication preset's own profile reference: when a
 publication is selected, preselect it and nothing else.

@@ -102,6 +102,25 @@ type researchFlags struct {
 	searchScrappingTimeout float64
 	searchScrappingAPIKey  string
 	searchScrappingHeader  string
+	// searchBrave* and searchMojeek* are the hosted search backend settings
+	// (v0.10, issue #191). Both bill per request, so both need their own
+	// credential before the backend is "configured", and both carry the
+	// bounds that limit how much one search may spend.
+	searchBraveAPIKey    string
+	searchBraveURL       string
+	searchBraveCountry   string
+	searchBraveSafe      string
+	searchBraveTimeout   float64
+	searchBraveResults   int
+	searchBraveMaxPages  int
+	searchMojeekAPIKey   string
+	searchMojeekURL      string
+	searchMojeekLanguage string
+	searchMojeekSafe     bool
+	searchMojeekTimeout  float64
+	searchMojeekResults  int
+	searchMojeekMaxPages int
+	searchMojeekRestrict *bool
 }
 
 // flags are the research command flags.
@@ -128,7 +147,7 @@ func init() {
 	researchCmd.Flags().StringVar(&rFlags.promptFile, "prompt-file", "", "Path to custom prompt file")
 
 	// Search configuration flags
-	researchCmd.Flags().StringVar(&rFlags.searchProvider, "search-provider", "", "search backend: searxng or scrapping-service (default: SEARCH_PROVIDER env or search.provider)")
+	researchCmd.Flags().StringVar(&rFlags.searchProvider, "search-provider", "", "search backend: searxng, scrapping-service, brave or mojeek (default: SEARCH_PROVIDER env or search.provider)")
 	researchCmd.Flags().StringVar(&rFlags.searchProviders, "search-providers", "", "ordered fallback chain, tried in order until one answers (default: SEARCH_PROVIDERS env or search.providers)")
 	researchCmd.Flags().StringVar(&rFlags.searchBaseURL, "search-base-url", "", "search backend base URL; applies to the selected provider (default: SEARXNG_BASE_URL env var)")
 	researchCmd.Flags().StringVar(&rFlags.searchLanguage, "search-language", "", "Search language (RFC 5646 tag, e.g., 'en', 'en-US')")
@@ -239,6 +258,73 @@ func doResearch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	searchBraveAPIKey, _, err := appConfig.GetString(config.SettingSearchBraveAPIKey, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchBraveURL, _, err := appConfig.GetString(config.SettingSearchBraveURL, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchBraveCountry, _, err := appConfig.GetString(config.SettingSearchBraveCountry, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchBraveSafe, _, err := appConfig.GetString(config.SettingSearchBraveSafe, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchBraveTimeout, _, err := appConfig.GetFloat(config.SettingSearchBraveTimeout, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchBraveResults, _, err := appConfig.GetInt(config.SettingSearchBraveResults, config.Override{})
+	if err != nil {
+		return err
+	}
+	// max_pages is the setting that bounds spend on a backend that bills per
+	// request. It resolves here for the same reason it does in the run path:
+	// an operator who lowered it to save money must not have it silently
+	// ignored by this command.
+	searchBraveMaxPages, _, err := appConfig.GetInt(config.SettingSearchBraveMaxPages, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchMojeekAPIKey, _, err := appConfig.GetString(config.SettingSearchMojeekAPIKey, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchMojeekURL, _, err := appConfig.GetString(config.SettingSearchMojeekURL, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchMojeekLanguage, _, err := appConfig.GetString(config.SettingSearchMojeekLanguage, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchMojeekSafe, _, err := appConfig.GetBool(config.SettingSearchMojeekSafe, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchMojeekTimeout, _, err := appConfig.GetFloat(config.SettingSearchMojeekTimeout, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchMojeekResults, _, err := appConfig.GetInt(config.SettingSearchMojeekResults, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchMojeekMaxPages, _, err := appConfig.GetInt(config.SettingSearchMojeekMaxPages, config.Override{})
+	if err != nil {
+		return err
+	}
+	// Restricting language is a tri-state at this boundary: the setting has a
+	// default of true, so an unresolved value must stay nil rather than become
+	// false, which would switch the restriction off.
+	searchMojeekRestrict, _, err := appConfig.GetBool(config.SettingSearchMojeekRestrictLanguage, config.Override{})
+	if err != nil {
+		return err
+	}
 
 	fetchTimeout, _, err := appConfig.GetFloat(config.SettingFetchTimeout, flagOverride(cmd, "fetch-timeout"))
 	if err != nil {
@@ -289,6 +375,21 @@ func doResearch(cmd *cobra.Command, args []string) error {
 	rFlags.searchScrappingTimeout = searchScrappingTimeout
 	rFlags.searchScrappingAPIKey = searchScrappingAPIKey
 	rFlags.searchScrappingHeader = searchScrappingHeader
+	rFlags.searchBraveAPIKey = searchBraveAPIKey
+	rFlags.searchBraveURL = searchBraveURL
+	rFlags.searchBraveCountry = searchBraveCountry
+	rFlags.searchBraveSafe = searchBraveSafe
+	rFlags.searchBraveTimeout = searchBraveTimeout
+	rFlags.searchBraveResults = searchBraveResults
+	rFlags.searchBraveMaxPages = searchBraveMaxPages
+	rFlags.searchMojeekAPIKey = searchMojeekAPIKey
+	rFlags.searchMojeekURL = searchMojeekURL
+	rFlags.searchMojeekLanguage = searchMojeekLanguage
+	rFlags.searchMojeekSafe = searchMojeekSafe
+	rFlags.searchMojeekTimeout = searchMojeekTimeout
+	rFlags.searchMojeekResults = searchMojeekResults
+	rFlags.searchMojeekMaxPages = searchMojeekMaxPages
+	rFlags.searchMojeekRestrict = &searchMojeekRestrict
 	rFlags.fetchTimeout = fetchTimeout
 	rFlags.maxSize = int64(fetchMaxSize)
 	rFlags.maxWords = fetchMaxWords
@@ -304,6 +405,10 @@ func doResearch(cmd *cobra.Command, args []string) error {
 		FallbackCoolDown:  time.Duration(rFlags.searchFallbackCoolDown * float64(time.Second)),
 		SearxNG:           factory.SearxNGSettings{BaseURL: rFlags.searchBaseURL},
 		ScrappingService:  factory.ScrappingServiceSettings{BaseURL: rFlags.searchScrappingURL},
+		// A hosted backend is configured by credential, not endpoint: both
+		// publish a default host.
+		Brave:  factory.BraveSettings{APIKey: rFlags.searchBraveAPIKey, BaseURL: rFlags.searchBraveURL},
+		Mojeek: factory.MojeekSettings{APIKey: rFlags.searchMojeekAPIKey, BaseURL: rFlags.searchMojeekURL},
 	}
 	searchConfigured := searchSettings.Configured()
 
@@ -314,6 +419,10 @@ func doResearch(cmd *cobra.Command, args []string) error {
 			hint = "every backend in the chain: " + strings.Join(chain, ", ")
 		} else if searchSettings.EffectiveProvider() == search.ProviderScrappingService {
 			hint = "search.scrapping_service.base_url, SCRAPPING_SERVICE_BASE_URL, or --search-provider scrapping-service in the config file"
+		} else if searchSettings.EffectiveProvider() == search.ProviderBrave {
+			hint = "search.brave.api_key, or BRAVE_SEARCH_API_KEY in the environment"
+		} else if searchSettings.EffectiveProvider() == search.ProviderMojeek {
+			hint = "search.mojeek.api_key, or MOJEEK_API_KEY in the environment"
 		}
 		return fmt.Errorf("at least one source mode required: provide --url(s) or configure %s", hint)
 	}
@@ -427,6 +536,22 @@ func buildSupplementConfig() workflow.Config {
 		SearchScrappingTimeout:   rFlags.searchScrappingTimeout,
 		SearchScrappingAPIKey:    rFlags.searchScrappingAPIKey,
 		SearchScrappingAPIHeader: rFlags.searchScrappingHeader,
+
+		SearchBraveAPIKey:            rFlags.searchBraveAPIKey,
+		SearchBraveURL:               rFlags.searchBraveURL,
+		SearchBraveCountry:           rFlags.searchBraveCountry,
+		SearchBraveSafe:              rFlags.searchBraveSafe,
+		SearchBraveTimeout:           rFlags.searchBraveTimeout,
+		SearchBraveResults:           rFlags.searchBraveResults,
+		SearchBraveMaxPages:          rFlags.searchBraveMaxPages,
+		SearchMojeekAPIKey:           rFlags.searchMojeekAPIKey,
+		SearchMojeekURL:              rFlags.searchMojeekURL,
+		SearchMojeekLanguage:         rFlags.searchMojeekLanguage,
+		SearchMojeekRestrictLanguage: rFlags.searchMojeekRestrict,
+		SearchMojeekSafe:             rFlags.searchMojeekSafe,
+		SearchMojeekTimeout:          rFlags.searchMojeekTimeout,
+		SearchMojeekResults:          rFlags.searchMojeekResults,
+		SearchMojeekMaxPages:         rFlags.searchMojeekMaxPages,
 	}
 }
 
@@ -460,6 +585,22 @@ func buildDiscoveryConfig() workflow.Config {
 		SearchScrappingTimeout:   rFlags.searchScrappingTimeout,
 		SearchScrappingAPIKey:    rFlags.searchScrappingAPIKey,
 		SearchScrappingAPIHeader: rFlags.searchScrappingHeader,
+
+		SearchBraveAPIKey:            rFlags.searchBraveAPIKey,
+		SearchBraveURL:               rFlags.searchBraveURL,
+		SearchBraveCountry:           rFlags.searchBraveCountry,
+		SearchBraveSafe:              rFlags.searchBraveSafe,
+		SearchBraveTimeout:           rFlags.searchBraveTimeout,
+		SearchBraveResults:           rFlags.searchBraveResults,
+		SearchBraveMaxPages:          rFlags.searchBraveMaxPages,
+		SearchMojeekAPIKey:           rFlags.searchMojeekAPIKey,
+		SearchMojeekURL:              rFlags.searchMojeekURL,
+		SearchMojeekLanguage:         rFlags.searchMojeekLanguage,
+		SearchMojeekRestrictLanguage: rFlags.searchMojeekRestrict,
+		SearchMojeekSafe:             rFlags.searchMojeekSafe,
+		SearchMojeekTimeout:          rFlags.searchMojeekTimeout,
+		SearchMojeekResults:          rFlags.searchMojeekResults,
+		SearchMojeekMaxPages:         rFlags.searchMojeekMaxPages,
 	}
 }
 

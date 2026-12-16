@@ -41,8 +41,26 @@ const (
 	// #nosec G101 -- setting-name constant, not a credential value
 	SettingSearchScrappingAPIKey    = "search.scrapping_service.api_key"
 	SettingSearchScrappingAPIHeader = "search.scrapping_service.api_header"
-	SettingEmbeddingBaseURL         = "embedding.base_url"
-	SettingEmbeddingModel           = "embedding.model"
+	// #nosec G101 -- setting-name constant, not a credential value
+	SettingSearchBraveAPIKey   = "search.brave.api_key"
+	SettingSearchBraveURL      = "search.brave.base_url"
+	SettingSearchBraveTimeout  = "search.brave.timeout"
+	SettingSearchBraveCountry  = "search.brave.country"
+	SettingSearchBraveSafe     = "search.brave.safe_search"
+	SettingSearchBraveResults  = "search.brave.results_per_page"
+	SettingSearchBraveMaxPages = "search.brave.max_pages"
+	// #nosec G101 -- setting-name constant, not a credential value
+	SettingSearchMojeekAPIKey   = "search.mojeek.api_key"
+	SettingSearchMojeekURL      = "search.mojeek.base_url"
+	SettingSearchMojeekTimeout  = "search.mojeek.timeout"
+	SettingSearchMojeekLanguage = "search.mojeek.language"
+	// #nosec G101 -- setting-name constant, not a credential value
+	SettingSearchMojeekRestrictLanguage = "search.mojeek.restrict_language"
+	SettingSearchMojeekSafe             = "search.mojeek.safe_search"
+	SettingSearchMojeekResults          = "search.mojeek.results_per_page"
+	SettingSearchMojeekMaxPages         = "search.mojeek.max_pages"
+	SettingEmbeddingBaseURL             = "embedding.base_url"
+	SettingEmbeddingModel               = "embedding.model"
 	// #nosec G101 -- setting-name constant, not a credential value
 	SettingEmbeddingAPIKey      = "embedding.api_key"
 	SettingEmbeddingTimeout     = "embedding.timeout"
@@ -456,6 +474,149 @@ var Settings = []Setting{
 		kind:     kindString,
 		validate: validateAny,
 		file:     func(f File) (string, bool) { return str(f.scrappingService().APIHeader) },
+	},
+	{
+		// SettingSearchBraveAPIKey is the Brave subscription token. There is no
+		// default: Brave bills every request against it, so an unkeyed run
+		// would fail at the first search rather than at configuration time.
+		Name:     SettingSearchBraveAPIKey,
+		EnvVar:   "BRAVE_SEARCH_API_KEY",
+		Secret:   true,
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return apiKeyEnv(f.brave().APIKey) },
+	},
+	{
+		// SettingSearchBraveURL is unset in normal use: the adapter defaults to
+		// Brave's published host. An operator sets it only to route the
+		// requests through a proxy they control.
+		Name:     SettingSearchBraveURL,
+		EnvVar:   "BRAVE_SEARCH_BASE_URL",
+		kind:     kindString,
+		validate: validateURL,
+		file:     func(f File) (string, bool) { return str(f.brave().BaseURL) },
+	},
+	{
+		Name:     SettingSearchBraveTimeout,
+		EnvVar:   "BRAVE_SEARCH_TIMEOUT",
+		Default:  "30",
+		kind:     kindFloat,
+		validate: validateSeconds,
+		file:     func(f File) (string, bool) { return fnum(f.brave().Timeout) },
+	},
+	{
+		Name:     SettingSearchBraveCountry,
+		EnvVar:   "BRAVE_SEARCH_COUNTRY",
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return str(f.brave().Country) },
+	},
+	{
+		Name:     SettingSearchBraveSafe,
+		EnvVar:   "BRAVE_SEARCH_SAFE_SEARCH",
+		kind:     kindString,
+		validate: validateEnum("off", "moderate", "strict"),
+		file:     func(f File) (string, bool) { return str(f.brave().SafeSearch) },
+	},
+	{
+		// SettingSearchBraveResults is capped at Brave's per-request maximum:
+		// a larger value is a 422 rather than a truncated page. The default is
+		// that maximum, because every extra page is another billable request and
+		// a large Limit should cost the fewest of them.
+		Name:     SettingSearchBraveResults,
+		EnvVar:   "BRAVE_SEARCH_RESULTS_PER_PAGE",
+		Default:  "20",
+		kind:     kindInt,
+		validate: validateIntRange(1, 20),
+		file:     func(f File) (string, bool) { return inum(f.brave().ResultsPerPage) },
+	},
+	{
+		Name:    SettingSearchBraveMaxPages,
+		EnvVar:  "BRAVE_SEARCH_MAX_PAGES",
+		Default: "5",
+		kind:    kindInt,
+		// 10 is Brave's own ceiling: `offset` is a zero-based page index and it
+		// is capped at 9, so an 11th page would be refused rather than served.
+		// Validating the range here means a configuration that cannot work is
+		// refused at load time instead of failing part-way through a search.
+		validate: validateIntRange(1, 10),
+		file:     func(f File) (string, bool) { return inum(f.brave().MaxPages) },
+	},
+	{
+		// SettingSearchMojeekAPIKey is the Mojeek API key. Mojeek authenticates
+		// with the key in the query string and bills per request against the
+		// account it belongs to.
+		Name:     SettingSearchMojeekAPIKey,
+		EnvVar:   "MOJEEK_API_KEY",
+		Secret:   true,
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return apiKeyEnv(f.mojeek().APIKey) },
+	},
+	{
+		Name:     SettingSearchMojeekURL,
+		EnvVar:   "MOJEEK_BASE_URL",
+		kind:     kindString,
+		validate: validateURL,
+		file:     func(f File) (string, bool) { return str(f.mojeek().BaseURL) },
+	},
+	{
+		Name:     SettingSearchMojeekTimeout,
+		EnvVar:   "MOJEEK_TIMEOUT",
+		Default:  "30",
+		kind:     kindFloat,
+		validate: validateSeconds,
+		file:     func(f File) (string, bool) { return fnum(f.mojeek().Timeout) },
+	},
+	{
+		// SettingSearchMojeekLanguage is the language the Mojeek backend
+		// favours, or restricts to when
+		// SettingSearchMojeekRestrictLanguage is on (the default).
+		Name:     SettingSearchMojeekLanguage,
+		EnvVar:   "MOJEEK_SEARCH_LANGUAGE",
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return str(f.mojeek().Language) },
+	},
+	{
+		// SettingSearchMojeekRestrictLanguage defaults to on. Mojeek's own
+		// quickstart recommends a language *boost* instead, but a boost still
+		// returns other languages whenever the restricted set is thin, and a
+		// source list holding pages the operator cannot read is worse than a
+		// shorter one. Turning it off restores the boost.
+		Name:     SettingSearchMojeekRestrictLanguage,
+		EnvVar:   "MOJEEK_RESTRICT_LANGUAGE",
+		Default:  "true",
+		kind:     kindBool,
+		validate: validateBool,
+		file:     func(f File) (string, bool) { return bstr(f.mojeek().RestrictLanguage) },
+	},
+	{
+		Name:     SettingSearchMojeekSafe,
+		EnvVar:   "MOJEEK_SAFE_SEARCH",
+		Default:  "false",
+		kind:     kindBool,
+		validate: validateBool,
+		file:     func(f File) (string, bool) { return bstr(f.mojeek().SafeSearch) },
+	},
+	{
+		// SettingSearchMojeekResults defaults to the cap of Mojeek's lowest
+		// plan: a higher value is rejected rather than truncated on a lower
+		// plan, so the safe default is the one that works everywhere.
+		Name:     SettingSearchMojeekResults,
+		EnvVar:   "MOJEEK_RESULTS_PER_PAGE",
+		Default:  "10",
+		kind:     kindInt,
+		validate: validateIntRange(1, 100),
+		file:     func(f File) (string, bool) { return inum(f.mojeek().ResultsPerPage) },
+	},
+	{
+		Name:     SettingSearchMojeekMaxPages,
+		EnvVar:   "MOJEEK_MAX_PAGES",
+		Default:  "5",
+		kind:     kindInt,
+		validate: validateIntRange(1, 20),
+		file:     func(f File) (string, bool) { return inum(f.mojeek().MaxPages) },
 	},
 	{
 		Name:     SettingEmbeddingBaseURL,

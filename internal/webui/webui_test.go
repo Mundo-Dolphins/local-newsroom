@@ -102,7 +102,7 @@ func TestServeIndexForEveryRoute(t *testing.T) {
 // Assets are immutable: their URL carries the hash of their content.
 func TestServeAssetsAreImmutable(t *testing.T) {
 	shell := loadShell(t)
-	for _, plain := range []string{"/assets/app.js", "/assets/styles.css", "/assets/core/router.js"} {
+	for _, plain := range []string{"/assets/app.js", "/assets/styles.css", "/assets/core/router.js", "/assets/core/status.js"} {
 		url := assetURL(t, shell, plain)
 		rec := get(t, shell, url, http.MethodGet)
 		require.Equal(t, http.StatusOK, rec.Code, url)

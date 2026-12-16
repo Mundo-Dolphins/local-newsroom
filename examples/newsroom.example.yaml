@@ -51,6 +51,8 @@ search:
   #   searxng           - a self-hosted SearXNG instance (default)
   #   scrapping-service - the scrapping-service search API, which routes to
   #                      SearXNG, Camofox and other backends behind it.
+  #   brave             - the Brave Search API (paid, bills per request)
+  #   mojeek            - the Mojeek Search API (paid, bills per request)
   # Overridable with SEARCH_PROVIDER and `newsroom run --search-provider`.
   provider: searxng
 
@@ -61,6 +63,10 @@ search:
   # quietly dropping a fallback you think you have. A YAML list or a single
   # comma-separated string both work.
   # Overridable with SEARCH_PROVIDERS and `newsroom run --search-providers`.
+  #
+  # A paid backend belongs in a chain only when you have decided to pay for
+  # the fallback. It is never added for you, and the newsroom says so in the
+  # run header whenever one is present.
   #providers:
   #  - scrapping-service
   #  - searxng
@@ -95,6 +101,46 @@ search:
     api_key:
       env: SCRAPPING_SERVICE_API_KEY
     api_header: Authorization
+
+  # Brave Search API. Only read when "brave" appears in the chain. This is a
+  # paid service: every request is billed against the account the key belongs
+  # to, so it is never part of a default configuration. The credential is an
+  # environment reference and travels in a header, never in a URL.
+  brave:
+    api_key:
+      env: BRAVE_SEARCH_API_KEY
+    # base_url has a default (https://api.search.brave.com); set it only to
+    # route the requests through a proxy you control.
+    timeout: 30          # seconds
+    country: US          # two-letter code, or ALL for worldwide
+    safe_search: moderate  # off | moderate | strict
+    results_per_page: 20 # 1-20; Brave rejects a larger value rather than
+                         # truncating, and every page is another billable
+                         # request
+    max_pages: 5         # 1-10; Brave serves page indices 0-9 and no further,
+                         # so an 11th page would be refused rather than served
+
+  # Mojeek Search API. Only read when "mojeek" appears in the chain. Also
+  # paid: Mojeek bills per request. Its credential travels in a query
+  # parameter because it publishes no header alternative, so the newsroom
+  # redacts it from every message it can produce.
+  mojeek:
+    api_key:
+      env: MOJEEK_API_KEY
+    # base_url has a default (https://api.mojeek.com).
+    timeout: 30           # seconds
+    language: en          # ISO 639-1; restricts results to that language
+    # Restrict rather than merely favour the language. Mojeek's own
+    # quickstart suggests a boost instead, but a boost still returns other
+    # languages when the restricted set is thin. Set this to false for the
+    # boost.
+    restrict_language: true
+    safe_search: false
+    results_per_page: 10  # 1-100. The default is the cap of Mojeek's lowest
+                          # plan, which is the only value that works on every
+                          # plan: a lower plan rejects a larger one rather
+                          # than truncating it.
+    max_pages: 5          # 1-20
 
   # Verify this configuration before a run depends on it:
   #

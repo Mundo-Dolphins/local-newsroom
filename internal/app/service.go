@@ -103,6 +103,11 @@ type Info struct {
 	// SearchProviders is the ordered fallback chain (v0.10, issue #186), in
 	// the order backends are tried. It always holds at least one name.
 	SearchProviders []string
+	// SearchPaid reports whether the chain contains a backend that bills per
+	// request (v0.10, issue #191). It is what lets a front end say "this run
+	// spends money" instead of leaving the operator to notice on their next
+	// invoice.
+	SearchPaid bool
 	// SearchCheck is the outcome of the last "newsroom search check"
 	// (v0.10, issue #188), or nil when no check has been recorded in this
 	// workspace. It is read from the workspace state, never re-derived: a

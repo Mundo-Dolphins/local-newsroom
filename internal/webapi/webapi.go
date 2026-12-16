@@ -109,6 +109,10 @@ type InfoResponse struct {
 	// the order the backends are tried. It has more than one entry only when
 	// a chain is configured.
 	SearchProviders []string `json:"search_providers,omitempty"`
+	// SearchPaid reports whether the chain holds a backend that bills per
+	// request (v0.10, issue #191). It is what lets the UI say "this run spends
+	// money" instead of leaving the operator to notice on an invoice.
+	SearchPaid bool `json:"search_paid,omitempty"`
 	// SearchCheck is the outcome of the last "newsroom search check"
 	// (v0.10, issue #188), or omitted when no check has been recorded. It is
 	// the environment panel's evidence: which backend was checked and whether
@@ -328,6 +332,7 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 		SearchBaseURL:    run.RedactSecrets(info.SearchBaseURL),
 		SearchProvider:   info.SearchProvider,
 		SearchProviders:  info.SearchProviders,
+		SearchPaid:       info.SearchPaid,
 		SearchCheck:      searchCheckResponse(info.SearchCheck),
 		DefaultFormat:    info.OutputFormat,
 		DefaultProfile:   info.ProfilesDefault,

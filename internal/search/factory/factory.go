@@ -22,7 +22,10 @@
 // caller can surface as a configuration problem rather than a crash.
 //
 // Registered: SearXNG (internal/search/searxng) and scrapping-service
-// (internal/search/scrappingservice).
+// (internal/search/scrappingservice) — both operator-hosted and free — plus
+// Brave (internal/search/brave) and Mojeek (internal/search/mojeek), which
+// are hosted paid services and are never in a default chain
+// (search.PaidProviders).
 //
 // # Ordered fallback
 //
@@ -34,6 +37,11 @@
 // built in full: a link that cannot be constructed fails the whole build,
 // because silently dropping it would make the configured order lie about what
 // a run actually does.
+//
+// A configured chain may mix paid and free backends — that is exactly what an
+// operator who wants coverage wants — but no chain this package builds by
+// default contains a paid backend, because a chain the operator did not
+// write is not a licence to spend their money.
 //
 // # Usage
 //
@@ -50,7 +58,9 @@ import (
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/brave"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/fallback"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/mojeek"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/scrappingservice"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/searxng"
 )
@@ -81,6 +91,13 @@ const (
 	// scrapping-service API key (the service authenticates with an
 	// HTTP bearer token).
 	DefaultScrappingServiceAPIHeader = "Authorization"
+	// DefaultBraveAPIHeader is the header carrying the Brave subscription
+	// token.
+	DefaultBraveAPIHeader = "X-Subscription-Token"
+	// DefaultMojeekAPIKeyParam is the query parameter carrying the Mojeek
+	// API key. Mojeek authenticates with the key in the query string; it
+	// documents no header alternative.
+	DefaultMojeekAPIKeyParam = "api_key"
 )
 
 // SearxNGSettings holds the resolved settings for the SearXNG backend.
@@ -115,6 +132,74 @@ type ScrappingServiceSettings struct {
 	MaxResponseSize int64
 }
 
+// BraveSettings holds the resolved settings for the Brave Search API
+// backend.
+//
+// APIKey is what makes this backend usable: Brave bills every request against
+// the subscription the token belongs to, so an unkeyed configuration would
+// fail at the first search rather than at configuration time.
+type BraveSettings struct {
+	// APIKey is the resolved subscription token ("" is not usable).
+	APIKey string
+	// APIHeader is the header carrying APIKey ("" uses Brave's header).
+	APIHeader string
+	// BaseURL overrides Brave's published host ("" uses the default).
+	BaseURL string
+	// UserAgent overrides the default User-Agent ("" uses the default).
+	UserAgent string
+	// HTTPTimeout is the request timeout (0 uses DefaultTimeout).
+	HTTPTimeout time.Duration
+	// MaxResponseSize bounds the response body (0 uses the default).
+	MaxResponseSize int64
+	// Country is the two-letter country to target results at.
+	Country string
+	// SafeSearch is the moderation level (off, moderate or strict).
+	SafeSearch string
+	// ResultsPerPage is results per billable request (0 uses the adapter's
+	// default, which is Brave's per-request maximum).
+	ResultsPerPage int
+	// MaxPages caps the billable requests one search may make (0 uses the
+	// adapter's default).
+	MaxPages int
+}
+
+// MojeekSettings holds the resolved settings for the Mojeek Search API
+// backend.
+//
+// As with Brave, APIKey is what makes the backend usable: Mojeek bills per
+// request against the account the key belongs to.
+type MojeekSettings struct {
+	// APIKey is the resolved API key ("" is not usable).
+	APIKey string
+	// APIKeyParam is the query parameter carrying APIKey ("" uses Mojeek's
+	// parameter).
+	APIKeyParam string
+	// BaseURL overrides Mojeek's published host ("" uses the default).
+	BaseURL string
+	// UserAgent overrides the default User-Agent ("" uses the default).
+	UserAgent string
+	// HTTPTimeout is the request timeout (0 uses DefaultTimeout).
+	HTTPTimeout time.Duration
+	// MaxResponseSize bounds the response body (0 uses the default).
+	MaxResponseSize int64
+	// Language restricts results to an ISO 639-1 language.
+	Language string
+	// RestrictLanguage restricts results to Language instead of merely
+	// favouring it. Nil uses the adapter's own default (restrict). A false
+	// sends Mojeek's language *boost*, which still returns other languages
+	// when the restricted set is thin — so the zero value must not mean
+	// "false", which is why this is a pointer.
+	RestrictLanguage *bool
+	// SafeSearch turns adult filtering on.
+	SafeSearch bool
+	// ResultsPerPage is results per billable request (0 uses the adapter's
+	// default, which is the cap of Mojeek's lowest plan).
+	ResultsPerPage int
+	// MaxPages caps the billable requests one search may make (0 uses the
+	// adapter's default).
+	MaxPages int
+}
+
 // Settings is the resolved search configuration handed to Build.
 //
 // Provider selects the backend; the matching settings struct must be
@@ -143,6 +228,12 @@ type Settings struct {
 
 	// ScrappingService holds the scrapping-service backend settings.
 	ScrappingService ScrappingServiceSettings
+
+	// Brave holds the Brave Search API backend settings.
+	Brave BraveSettings
+
+	// Mojeek holds the Mojeek Search API backend settings.
+	Mojeek MojeekSettings
 }
 
 // EffectiveProvider returns the selected provider name, applying the
@@ -202,6 +293,13 @@ func (s Settings) providerConfigured(name string) bool {
 		return s.SearxNG.BaseURL != ""
 	case search.ProviderScrappingService:
 		return s.ScrappingService.BaseURL != ""
+	case search.ProviderBrave:
+		// Brave needs a credential, not an endpoint: its host has a default.
+		// Requiring the token here is what turns a paid backend from "the run
+		// will fail at the first search" into "the wizard will not offer it".
+		return s.Brave.APIKey != ""
+	case search.ProviderMojeek:
+		return s.Mojeek.APIKey != ""
 	default:
 		return false
 	}
@@ -215,6 +313,10 @@ func (s Settings) BaseURL() string {
 		return s.SearxNG.BaseURL
 	case search.ProviderScrappingService:
 		return s.ScrappingService.BaseURL
+	case search.ProviderBrave:
+		return s.Brave.BaseURL
+	case search.ProviderMojeek:
+		return s.Mojeek.BaseURL
 	default:
 		return ""
 	}
@@ -229,6 +331,8 @@ type builder func(Settings) (search.Provider, error)
 var builders = map[string]builder{
 	search.ProviderSearxNG:          buildSearxNG,
 	search.ProviderScrappingService: buildScrappingService,
+	search.ProviderBrave:            buildBrave,
+	search.ProviderMojeek:           buildMojeek,
 }
 
 // buildSearxNG constructs the SearXNG adapter.
@@ -270,6 +374,55 @@ func buildScrappingService(s Settings) (search.Provider, error) {
 	provider, err := scrappingservice.NewProvider(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("%w: scrapping-service: %w", ErrInvalidConfig, err)
+	}
+	return provider, nil
+}
+
+// buildBrave constructs the Brave Search API adapter.
+func buildBrave(s Settings) (search.Provider, error) {
+	cfg := &brave.Config{
+		APIKey:          s.Brave.APIKey,
+		APIHeader:       s.Brave.APIHeader,
+		BaseURL:         s.Brave.BaseURL,
+		UserAgent:       s.Brave.UserAgent,
+		HTTPTimeout:     s.Brave.HTTPTimeout,
+		MaxResponseSize: s.Brave.MaxResponseSize,
+		Country:         s.Brave.Country,
+		SafeSearch:      s.Brave.SafeSearch,
+		ResultsPerPage:  s.Brave.ResultsPerPage,
+		MaxPages:        s.Brave.MaxPages,
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: brave: %w", ErrInvalidConfig, err)
+	}
+	provider, err := brave.NewProvider(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: brave: %w", ErrInvalidConfig, err)
+	}
+	return provider, nil
+}
+
+// buildMojeek constructs the Mojeek Search API adapter.
+func buildMojeek(s Settings) (search.Provider, error) {
+	cfg := &mojeek.Config{
+		APIKey:           s.Mojeek.APIKey,
+		APIKeyParam:      s.Mojeek.APIKeyParam,
+		BaseURL:          s.Mojeek.BaseURL,
+		UserAgent:        s.Mojeek.UserAgent,
+		HTTPTimeout:      s.Mojeek.HTTPTimeout,
+		MaxResponseSize:  s.Mojeek.MaxResponseSize,
+		Language:         s.Mojeek.Language,
+		RestrictLanguage: s.Mojeek.RestrictLanguage,
+		SafeSearch:       s.Mojeek.SafeSearch,
+		ResultsPerPage:   s.Mojeek.ResultsPerPage,
+		MaxPages:         s.Mojeek.MaxPages,
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: mojeek: %w", ErrInvalidConfig, err)
+	}
+	provider, err := mojeek.NewProvider(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: mojeek: %w", ErrInvalidConfig, err)
 	}
 	return provider, nil
 }

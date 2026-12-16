@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
@@ -522,4 +523,189 @@ func containsPath(paths []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// ---------------------------------------------------------------------------
+// Paid backends (issue #191)
+// ---------------------------------------------------------------------------
+
+// TestInfoSearchPaidNamesABillableChain covers the one question a front end
+// needs answered about a chain it did not build: does this run cost anything?
+func TestInfoSearchPaidNamesABillableChain(t *testing.T) {
+	tests := []struct {
+		name     string
+		file     string
+		wantPaid bool
+	}{
+		{
+			name: "a free chain is free",
+			file: `
+schema_version: 1
+search:
+  providers: [searxng, scrapping-service]
+  base_url: http://searx.example:8080
+  scrapping_service:
+    base_url: http://scraper.example:8000
+`,
+			wantPaid: false,
+		},
+		{
+			name: "brave as the head bills per request",
+			file: `
+schema_version: 1
+search:
+  provider: brave
+  brave:
+    api_key: {env: BRAVE_SEARCH_API_KEY}
+`,
+			wantPaid: true,
+		},
+		{
+			name: "mojeek underneath a free head still bills",
+			file: `
+schema_version: 1
+search:
+  providers: [searxng, mojeek]
+  base_url: http://searx.example:8080
+  mojeek:
+    api_key: {env: MOJEEK_API_KEY}
+`,
+			wantPaid: true,
+		},
+		{
+			// A paid backend without a credential is not configured, so it is
+			// not part of the chain the run would use — and saying the run
+			// costs money would be wrong twice over.
+			name: "an unconfigured paid backend is not part of the chain",
+			file: `
+schema_version: 1
+search:
+  provider: searxng
+  base_url: http://searx.example:8080
+  brave:
+    api_key: {env: BRAVE_SEARCH_API_KEY}
+`,
+			wantPaid: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info, err := newSearchApp(t, tt.file, nil).Info()
+			if err != nil {
+				t.Fatalf("Info: %v", err)
+			}
+			if info.SearchPaid != tt.wantPaid {
+				t.Errorf("SearchPaid = %v, want %v", info.SearchPaid, tt.wantPaid)
+			}
+		})
+	}
+}
+
+// TestSearchSettingsMapPaidBackendSettings pins the translation from resolved
+// settings to the factory input for the hosted backends.
+func TestSearchSettingsMapPaidBackendSettings(t *testing.T) {
+	r := &runResolved{
+		searchProvider:       search.ProviderBrave,
+		searchBraveAPIKey:    "bsk_live_test",
+		searchBraveURL:       "https://brave.example.test",
+		searchBraveTimeout:   12,
+		searchBraveCountry:   "GB",
+		searchBraveSafe:      "strict",
+		searchBraveResults:   15,
+		searchBraveMaxPages:  2,
+		searchMojeekAPIKey:   "mj_test",
+		searchMojeekURL:      "https://mojeek.example.test",
+		searchMojeekTimeout:  9,
+		searchMojeekLanguage: "es",
+		searchMojeekSafe:     true,
+		searchMojeekResults:  40,
+		searchMojeekMaxPages: 3,
+	}
+
+	settings := r.searchSettings()
+	if settings.Brave.APIKey != "bsk_live_test" {
+		t.Errorf("Brave.APIKey = %q", settings.Brave.APIKey)
+	}
+	if settings.Brave.BaseURL != "https://brave.example.test" {
+		t.Errorf("Brave.BaseURL = %q", settings.Brave.BaseURL)
+	}
+	// The setting is seconds and the factory takes a duration; a unit slip
+	// here would turn a 30-second timeout into 30 nanoseconds.
+	if settings.Brave.HTTPTimeout != 12*time.Second {
+		t.Errorf("Brave.HTTPTimeout = %v, want 12s", settings.Brave.HTTPTimeout)
+	}
+	if settings.Brave.Country != "GB" || settings.Brave.SafeSearch != "strict" {
+		t.Errorf("Brave country/safe = %q/%q", settings.Brave.Country, settings.Brave.SafeSearch)
+	}
+	if settings.Brave.ResultsPerPage != 15 || settings.Brave.MaxPages != 2 {
+		t.Errorf("Brave paging = %d/%d, want 15/2", settings.Brave.ResultsPerPage, settings.Brave.MaxPages)
+	}
+
+	if settings.Mojeek.APIKey != "mj_test" {
+		t.Errorf("Mojeek.APIKey = %q", settings.Mojeek.APIKey)
+	}
+	if settings.Mojeek.BaseURL != "https://mojeek.example.test" {
+		t.Errorf("Mojeek.BaseURL = %q", settings.Mojeek.BaseURL)
+	}
+	if settings.Mojeek.HTTPTimeout != 9*time.Second {
+		t.Errorf("Mojeek.HTTPTimeout = %v, want 9s", settings.Mojeek.HTTPTimeout)
+	}
+	if settings.Mojeek.Language != "es" || !settings.Mojeek.SafeSearch {
+		t.Errorf("Mojeek language/safe = %q/%v", settings.Mojeek.Language, settings.Mojeek.SafeSearch)
+	}
+	// The restriction is a pointer, so an explicit false must arrive as a
+	// pointer to false and not as a nil that the adapter reads as "restrict".
+	if settings.Mojeek.RestrictLanguage == nil {
+		t.Fatal("Mojeek.RestrictLanguage = nil, want an explicit false")
+	}
+	if *settings.Mojeek.RestrictLanguage {
+		t.Error("Mojeek.RestrictLanguage = true, want false")
+	}
+
+	// With nothing resolved the resolved-settings struct still hands over an
+	// explicit value, because the config table resolves this setting for every
+	// run (its default is "true"). The nil that means "use the adapter's own
+	// default" belongs to callers that build factory.Settings directly, which
+	// is what TestBuildMojeekRestrictsLanguage covers.
+	if got := (&runResolved{}).searchSettings().Mojeek; got.RestrictLanguage == nil || *got.RestrictLanguage {
+		t.Error("an unresolved run still resolves restrict_language to true, its documented default")
+	}
+	if settings.Mojeek.ResultsPerPage != 40 || settings.Mojeek.MaxPages != 3 {
+		t.Errorf("Mojeek paging = %d/%d, want 40/3", settings.Mojeek.ResultsPerPage, settings.Mojeek.MaxPages)
+	}
+
+	// A hosted backend is configured by credential, not by endpoint: both
+	// publish a default host, and requiring one would make a usable
+	// configuration look unusable.
+	if !settings.Configured() {
+		t.Error("Configured = false, want true: both credentials are present")
+	}
+}
+
+// TestSearchConfigHintNamesPaidBackends keeps the "configure this" message
+// pointed at a key that actually makes the backend usable, and says so when
+// the backend bills per request.
+func TestSearchConfigHintNamesPaidBackends(t *testing.T) {
+	brave := searchConfigHint(factory.Settings{
+		Provider: search.ProviderBrave,
+		Brave:    factory.BraveSettings{APIKey: "bsk_live_test"},
+	})
+	if !strings.Contains(brave, "BRAVE_SEARCH_API_KEY") {
+		t.Errorf("hint = %q, want it to name the credential", brave)
+	}
+	if !strings.Contains(brave, "bills") {
+		t.Errorf("hint = %q, want it to say the backend bills per request", brave)
+	}
+
+	mojeek := searchConfigHint(factory.Settings{
+		Provider: search.ProviderMojeek,
+		Mojeek:   factory.MojeekSettings{APIKey: "mj_test"},
+	})
+	if !strings.Contains(mojeek, "MOJEEK_API_KEY") {
+		t.Errorf("hint = %q, want it to name the credential", mojeek)
+	}
+	if !strings.Contains(mojeek, "bills") {
+		t.Errorf("hint = %q, want it to say the backend bills per request", mojeek)
+	}
 }

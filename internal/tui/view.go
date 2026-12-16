@@ -305,6 +305,12 @@ func (m Model) renderNew(height int) string {
 		// (issue #186) is shown in order, because the order is the operator's
 		// intent and the first reachable backend is the one that answers.
 		searchLine = fmt.Sprintf("Search:  %s (%s)", m.info.SearchBaseURL, strings.Join(m.info.SearchProviders, " -> "))
+		// Whether the chain spends money (v0.10, issue #191). A hosted backend
+		// bills every request, so the operator should see that before starting
+		// a run rather than on their next invoice.
+		if m.info.SearchPaid {
+			searchLine += " — bills per request"
+		}
 		// Whether the backend passed the last check (v0.10, issue #188).
 		// "Configured" and "working" are different claims, and an operator who
 		// cannot tell them apart starts a run to find out.

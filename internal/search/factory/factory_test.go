@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -477,4 +478,231 @@ func TestBuildSingleRefusesAnIncompleteBackend(t *testing.T) {
 	_, err := factory.BuildSingle(factory.Settings{}, search.ProviderSearxNG)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "base_url")
+}
+
+// ---------------------------------------------------------------------------
+// Paid backends (issues #191, #260, #261)
+// ---------------------------------------------------------------------------
+
+// writeBraveJSON answers with an empty Brave web-search payload.
+func writeBraveJSON(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"type":"search","query":{"more_results_available":false},"web":{"results":[]}}`))
+}
+
+// writeMojeekJSON answers with an empty Mojeek payload.
+func writeMojeekJSON(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"response":{"status":"OK","head":{"results":0,"return":0},"results":[]}}`))
+}
+
+func TestBuildBrave(t *testing.T) {
+	// #191 registers the adapter; selecting it now yields a working provider.
+	var gotPath, gotToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotToken = r.Header.Get(factory.DefaultBraveAPIHeader)
+		writeBraveJSON(w)
+	}))
+	t.Cleanup(srv.Close)
+
+	provider, err := factory.Build(factory.Settings{
+		Provider: search.ProviderBrave,
+		Brave: factory.BraveSettings{
+			BaseURL: srv.URL,
+			APIKey:  "bsk_live_test",
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, provider)
+
+	_, err = provider.Search(context.Background(), search.Request{Query: "dolphins", Limit: 5})
+	require.NoError(t, err)
+	assert.Equal(t, "/res/v1/web/search", gotPath)
+	// Brave authenticates with a header, so the key never travels in a URL a
+	// proxy would log.
+	assert.Equal(t, "bsk_live_test", gotToken)
+}
+
+func TestBuildMojeek(t *testing.T) {
+	var gotPath, gotKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotKey = r.URL.Query().Get(factory.DefaultMojeekAPIKeyParam)
+		writeMojeekJSON(w)
+	}))
+	t.Cleanup(srv.Close)
+
+	provider, err := factory.Build(factory.Settings{
+		Provider: search.ProviderMojeek,
+		Mojeek: factory.MojeekSettings{
+			BaseURL: srv.URL,
+			APIKey:  "mj_test",
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, provider)
+
+	_, err = provider.Search(context.Background(), search.Request{Query: "dolphins", Limit: 5})
+	require.NoError(t, err)
+	assert.Equal(t, "/search", gotPath)
+	// Mojeek publishes no header alternative: the credential is a query
+	// parameter, which is why the adapter redacts it from what it reports.
+	assert.Equal(t, "mj_test", gotKey)
+}
+
+// TestBuildMojeekLanguageRestriction covers the one Mojeek setting whose
+// zero value would mean the opposite of its documented default: leaving
+// RestrictLanguage unset must restrict, and saying false must boost.
+func TestBuildMojeekLanguageRestriction(t *testing.T) {
+	tests := []struct {
+		name     string
+		restrict *bool
+		// wantParam is the parameter Mojeek receives: `lr` restricts, `lb`
+		// boosts. wantValue is what it must carry — Mojeek writes its language
+		// codes upper-case in a boost and lower-case in a restriction, so the
+		// adapter follows each form rather than one of its own.
+		wantParam string
+		wantValue string
+	}{
+		{"unset restricts", nil, "lr", "en"},
+		{"restrict", boolPtrTrue(), "lr", "en"},
+		{"boost", boolPtrFalse(), "lb", "EN"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got url.Values
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = r.URL.Query()
+				writeMojeekJSON(w)
+			}))
+			t.Cleanup(srv.Close)
+
+			provider, err := factory.Build(factory.Settings{
+				Provider: search.ProviderMojeek,
+				Mojeek: factory.MojeekSettings{
+					BaseURL:          srv.URL,
+					APIKey:           "mj_test",
+					Language:         "en",
+					RestrictLanguage: tt.restrict,
+				},
+			})
+			require.NoError(t, err)
+
+			_, err = provider.Search(context.Background(), search.Request{Query: "dolphins", Limit: 5})
+			require.NoError(t, err)
+
+			if got.Get(tt.wantParam) != tt.wantValue {
+				t.Errorf("%s = %q, want %q; params = %v", tt.wantParam, got.Get(tt.wantParam), tt.wantValue, got)
+			}
+			// The other parameter must be absent: sending both would ask Mojeek
+			// to both restrict and boost, and which one wins is not our call.
+			other := "lb"
+			if tt.wantParam == "lb" {
+				other = "lr"
+			}
+			if got.Get(other) != "" {
+				t.Errorf("%s = %q, want it absent alongside %s", other, got.Get(other), tt.wantParam)
+			}
+		})
+	}
+}
+
+func boolPtrTrue() *bool  { v := true; return &v }
+func boolPtrFalse() *bool { v := false; return &v }
+
+func TestPaidProvidersAreConfiguredByTheirCredential(t *testing.T) {
+	// A hosted backend has a published host, so requiring a base URL would
+	// make a usable configuration look unusable. Requiring the credential is
+	// what turns "the run fails at the first search" into "the wizard will not
+	// offer it".
+	assert.True(t, factory.Settings{
+		Provider: search.ProviderBrave,
+		Brave:    factory.BraveSettings{APIKey: "bsk_live_test"},
+	}.Configured())
+	assert.True(t, factory.Settings{
+		Provider: search.ProviderMojeek,
+		Mojeek:   factory.MojeekSettings{APIKey: "mj_test"},
+	}.Configured())
+
+	assert.False(t, factory.Settings{
+		Provider: search.ProviderBrave,
+		Brave:    factory.BraveSettings{BaseURL: "https://api.search.brave.com"},
+	}.Configured())
+	assert.False(t, factory.Settings{
+		Provider: search.ProviderMojeek,
+		Mojeek:   factory.MojeekSettings{BaseURL: "https://api.mojeek.com"},
+	}.Configured())
+}
+
+func TestPaidProvidersAreRefusedWithoutACredential(t *testing.T) {
+	_, err := factory.Build(factory.Settings{Provider: search.ProviderBrave})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, factory.ErrInvalidConfig)
+
+	_, err = factory.Build(factory.Settings{Provider: search.ProviderMojeek})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, factory.ErrInvalidConfig)
+}
+
+func TestPaidProvidersJoinAFallbackChain(t *testing.T) {
+	// The point of #191 is somewhere for the chain to go when the operator's
+	// own backends are what is broken, so a paid backend must be usable as a
+	// link and not only as a head.
+	var braveCalls int
+	braveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		braveCalls++
+		writeBraveJSON(w)
+	}))
+	t.Cleanup(braveSrv.Close)
+
+	svcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(svcSrv.Close)
+
+	provider, err := factory.Build(factory.Settings{
+		Providers: []string{search.ProviderScrappingService, search.ProviderBrave},
+		ScrappingService: factory.ScrappingServiceSettings{
+			BaseURL: svcSrv.URL,
+		},
+		Brave: factory.BraveSettings{
+			BaseURL: braveSrv.URL,
+			APIKey:  "bsk_live_test",
+		},
+	})
+	require.NoError(t, err)
+
+	resp, err := provider.Search(context.Background(), search.Request{Query: "dolphins"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, braveCalls)
+	assert.Equal(t, search.ProviderBrave, resp.ProviderInfo[search.InfoProvider])
+}
+
+func TestPaidBackendsAreNeverSelectedByDefault(t *testing.T) {
+	// A backend that bills per request must only run because an operator asked
+	// for it, never because nothing was configured. If a default ever grew a
+	// paid backend, this is what fails.
+	assert.False(t, search.IsPaid(factory.Settings{}.EffectiveProvider()),
+		"the default backend bills per request")
+	assert.False(t, search.IsPaid(factory.Settings{Providers: []string{}}.EffectiveProvider()),
+		"an empty chain resolves to a backend that bills per request")
+
+	// The selection vocabulary lists free backends first, so a caller that
+	// offers "the first one" is offering a free one.
+	assert.False(t, search.IsPaid(search.ProviderNames()[0]))
+	assert.False(t, search.IsPaid(search.ProviderNames()[1]))
+}
+
+func TestBaseURLReportsPaidProviders(t *testing.T) {
+	set := factory.Settings{
+		Provider: search.ProviderBrave,
+		Brave:    factory.BraveSettings{BaseURL: "https://brave.example.test"},
+		Mojeek:   factory.MojeekSettings{BaseURL: "https://mojeek.example.test"},
+	}
+	assert.Equal(t, "https://brave.example.test", set.BaseURL())
+
+	set.Provider = search.ProviderMojeek
+	assert.Equal(t, "https://mojeek.example.test", set.BaseURL())
 }

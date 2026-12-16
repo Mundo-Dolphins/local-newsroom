@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/Mundo-Dolphins/local-newsroom/internal/workflow"
 )
 
 // TestResearchCmdValidation tests CLI validation logic for research command.
@@ -308,4 +310,74 @@ func TestResearchCmdInvalidSearchConfig(t *testing.T) {
 	t.Run("search-results-per-query above maximum", func(t *testing.T) {
 		// Test that config validation catches invalid values
 	})
+}
+
+// TestResearchCarriesThePaidBounds pins the plumbing from the resolved config
+// to the workflow for the hosted backends (v0.10, issue #191).
+//
+// This command resolves settings itself rather than going through the run
+// stack, so every cost bound has to be listed here too. The reason it matters
+// is specific: Brave and Mojeek bill per request, so a bound that is resolved
+// and then dropped is not a cosmetic loss — an operator who set max_pages to 1
+// to save money would be charged for the adapter default instead.
+func TestResearchCarriesThePaidBounds(t *testing.T) {
+	resetResearchFlags()
+	restrict := false
+	rFlags.searchProvider = "brave"
+	rFlags.searchBraveAPIKey = "bsk_live_test"
+	rFlags.searchBraveCountry = "ES"
+	rFlags.searchBraveSafe = "strict"
+	rFlags.searchBraveTimeout = 7
+	rFlags.searchBraveResults = 3
+	rFlags.searchBraveMaxPages = 1
+	rFlags.searchMojeekAPIKey = "mj_test"
+	rFlags.searchMojeekLanguage = "es"
+	rFlags.searchMojeekRestrict = &restrict
+	rFlags.searchMojeekSafe = true
+	rFlags.searchMojeekTimeout = 9
+	rFlags.searchMojeekResults = 5
+	rFlags.searchMojeekMaxPages = 2
+
+	for name, cfg := range map[string]workflow.Config{
+		"discovery":  buildDiscoveryConfig(),
+		"supplement": buildSupplementConfig(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if cfg.SearchBraveAPIKey != "bsk_live_test" || cfg.SearchBraveCountry != "ES" {
+				t.Errorf("brave credential/target = %q/%q", cfg.SearchBraveAPIKey, cfg.SearchBraveCountry)
+			}
+			if cfg.SearchBraveSafe != "strict" || cfg.SearchBraveTimeout != 7 {
+				t.Errorf("brave safe/timeout = %q/%v", cfg.SearchBraveSafe, cfg.SearchBraveTimeout)
+			}
+			// The bound that limits spend is the one worth naming.
+			if cfg.SearchBraveMaxPages != 1 || cfg.SearchBraveResults != 3 {
+				t.Errorf("brave pages/results = %d/%d, want 1/3", cfg.SearchBraveMaxPages, cfg.SearchBraveResults)
+			}
+			if cfg.SearchMojeekAPIKey != "mj_test" || cfg.SearchMojeekLanguage != "es" {
+				t.Errorf("mojeek credential/language = %q/%q", cfg.SearchMojeekAPIKey, cfg.SearchMojeekLanguage)
+			}
+			if cfg.SearchMojeekRestrictLanguage == nil || *cfg.SearchMojeekRestrictLanguage {
+				t.Errorf("mojeek restrict = %v, want a pointer to false", cfg.SearchMojeekRestrictLanguage)
+			}
+			if !cfg.SearchMojeekSafe || cfg.SearchMojeekTimeout != 9 {
+				t.Errorf("mojeek safe/timeout = %v/%v", cfg.SearchMojeekSafe, cfg.SearchMojeekTimeout)
+			}
+			if cfg.SearchMojeekMaxPages != 2 || cfg.SearchMojeekResults != 5 {
+				t.Errorf("mojeek pages/results = %d/%d, want 2/5", cfg.SearchMojeekMaxPages, cfg.SearchMojeekResults)
+			}
+		})
+	}
+}
+
+// TestResearchLeavesAnUnsetRestrictionUnset keeps "unset" from becoming "off"
+// on the way to the adapter. Mojeek restricts by default, and resolving the
+// absent setting to false here would silently widen every search.
+func TestResearchLeavesAnUnsetRestrictionUnset(t *testing.T) {
+	resetResearchFlags()
+	rFlags.searchProvider = "mojeek"
+	rFlags.searchMojeekAPIKey = "mj_test"
+
+	if got := buildDiscoveryConfig().SearchMojeekRestrictLanguage; got != nil {
+		t.Errorf("restrict = %v, want nil", *got)
+	}
 }

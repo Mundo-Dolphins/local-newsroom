@@ -92,8 +92,11 @@ export SEARXNG_API_KEY=...       # if your SearXNG needs one
 
 The shell's status bar reads `GET /api/v1/info` and shows the workspace, the
 configured model (or **LLM not configured**), and whether search is available —
-so you can see *before* starting a run what the run will hit. The endpoint URLs
-themselves are in `newsroom config show`, and never carry a credential.
+so you can see *before* starting a run what the run will hit. When the selected
+chain includes a backend that bills per request, the search label adds
+**bills per request**, because that is the one fact about a run an operator
+wants before pressing start rather than afterwards. The endpoint URLs themselves
+are in `newsroom config show`, and never carry a credential.
 
 ## 3. Start the server
 

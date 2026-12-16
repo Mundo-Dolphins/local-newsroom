@@ -259,6 +259,38 @@ func TestInfoEndpointServesTheAppShellData(t *testing.T) {
 	assertNoStoreHeaders(t, res)
 }
 
+// TestInfoAnnouncesWhenSearchBillsPerRequest covers the one field the status
+// bar needs before an operator starts a run and cannot get anywhere else: a
+// chain that includes a paid backend costs money on every search. The field is
+// omitted when false, so the free case must be asserted by absence.
+func TestInfoAnnouncesWhenSearchBillsPerRequest(t *testing.T) {
+	svc := baseService()
+	svc.info.SearchPaid = true
+	srv := newServer(t, svc)
+
+	_, body := get(t, srv, APIVersion+"/info")
+	if !decode[InfoResponse](t, body).SearchPaid {
+		t.Errorf("search_paid missing from %s", body)
+	}
+	// It must be its own field, not something the client infers from the
+	// provider names: the status bar has no other way to tell.
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if raw["search_paid"] != true {
+		t.Errorf("search_paid = %v, want true", raw["search_paid"])
+	}
+
+	// A free chain omits the field rather than sending false: most runs are
+	// free, and the status bar reads its label from the absence.
+	svc.info.SearchPaid = false
+	_, body = get(t, srv, APIVersion+"/info")
+	if strings.Contains(string(body), "search_paid") {
+		t.Errorf("search_paid should be omitted for a free chain: %s", body)
+	}
+}
+
 // TestInfoResponseHasNoSecretFields is the structural guard behind "no
 // secrets": the response's key set is exactly the documented one, so a
 // credential-bearing field cannot be added silently.
@@ -284,6 +316,26 @@ func TestInfoResponseHasNoSecretFields(t *testing.T) {
 		if strings.Contains(strings.ToLower(string(body)), bad) {
 			t.Errorf("info response mentions %q: %s", bad, body)
 		}
+	}
+
+	// The paid chain adds exactly one key and removes none. Guarding both
+	// shapes means a credential-bearing field cannot hide behind the flag: the
+	// flag is computed from the provider names, never from a setting value.
+	svc := baseService()
+	svc.info.SearchPaid = true
+	_, body = get(t, newServer(t, svc), APIVersion+"/info")
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	keys = keys[:0]
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	want = append(want, "search_paid")
+	sort.Strings(want)
+	if strings.Join(keys, ",") != strings.Join(want, ",") {
+		t.Errorf("paid info keys = %v, want exactly %v", keys, want)
 	}
 }
 
