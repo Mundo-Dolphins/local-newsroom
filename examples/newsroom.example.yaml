@@ -47,8 +47,17 @@ llm:
 # Search: web discovery via a SearXNG instance (research pipeline).
 # ---------------------------------------------------------------------------
 search:
+  # Which backend performs discovery (v0.10). Values:
+  #   searxng           - a self-hosted SearXNG instance (default)
+  #   scrapping-service - the scrapping-service search API, which routes to
+  #                      SearXNG, Camofox and other backends behind it.
+  # Overridable with SEARCH_PROVIDER and `newsroom run --search-provider`.
+  provider: searxng
+
   # SearXNG server base URL, e.g. http://localhost:8080 or
-  # http://search-host:8080 for a remote instance.
+  # http://search-host:8080 for a remote instance. Only read when
+  # provider is "searxng"; --search-base-url applies to whichever provider
+  # is selected.
   base_url: http://localhost:8080
   language: en
   time_range: month      # day | week | month | year
@@ -59,6 +68,16 @@ search:
   api_key:
     env: SEARXNG_API_KEY
   api_header: X-Api-Key
+
+  # scrapping-service backend settings. Only read when provider is
+  # "scrapping-service". The credential is an environment reference, never
+  # a literal value; the key is sent as an HTTP bearer token.
+  scrapping_service:
+    base_url: http://localhost:8000
+    timeout: 30          # seconds
+    api_key:
+      env: SCRAPPING_SERVICE_API_KEY
+    api_header: Authorization
 
 # ---------------------------------------------------------------------------
 # Embedding: model used for archive search (vector similarity).

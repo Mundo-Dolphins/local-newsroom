@@ -14,6 +14,8 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/fetcher"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workflow"
 	"github.com/spf13/cobra"
 )
@@ -87,6 +89,14 @@ type researchFlags struct {
 	// the command line.
 	searchAPIKey    string
 	searchAPIHeader string
+
+	// Search provider selection (v0.10, issue #184). The scrapping-service
+	// credential follows the same env-reference-only rule as the rest.
+	searchProvider         string
+	searchScrappingURL     string
+	searchScrappingTimeout float64
+	searchScrappingAPIKey  string
+	searchScrappingHeader  string
 }
 
 // flags are the research command flags.
@@ -113,7 +123,8 @@ func init() {
 	researchCmd.Flags().StringVar(&rFlags.promptFile, "prompt-file", "", "Path to custom prompt file")
 
 	// Search configuration flags
-	researchCmd.Flags().StringVar(&rFlags.searchBaseURL, "search-base-url", "", "SearXNG base URL (default: SEARXNG_BASE_URL env var)")
+	researchCmd.Flags().StringVar(&rFlags.searchProvider, "search-provider", "", "search backend: searxng or scrapping-service (default: SEARCH_PROVIDER env or search.provider)")
+	researchCmd.Flags().StringVar(&rFlags.searchBaseURL, "search-base-url", "", "search backend base URL; applies to the selected provider (default: SEARXNG_BASE_URL env var)")
 	researchCmd.Flags().StringVar(&rFlags.searchLanguage, "search-language", "", "Search language (RFC 5646 tag, e.g., 'en', 'en-US')")
 	researchCmd.Flags().StringVar(&rFlags.searchTimeRange, "search-time-range", "", "Search time range (e.g., 'last_week', 'last_month', 'last_year')")
 	researchCmd.Flags().IntVar(&rFlags.searchMaxQueries, "search-max-queries", 5, "Maximum search queries to execute (1-10)")
@@ -188,6 +199,26 @@ func doResearch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	searchProvider, _, err := appConfig.GetString(config.SettingSearchProvider, flagOverride(cmd, "search-provider"))
+	if err != nil {
+		return err
+	}
+	searchScrappingURL, _, err := appConfig.GetString(config.SettingSearchScrappingURL, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchScrappingTimeout, _, err := appConfig.GetFloat(config.SettingSearchScrappingTimeout, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchScrappingAPIKey, _, err := appConfig.GetString(config.SettingSearchScrappingAPIKey, config.Override{})
+	if err != nil {
+		return err
+	}
+	searchScrappingHeader, _, err := appConfig.GetString(config.SettingSearchScrappingAPIHeader, config.Override{})
+	if err != nil {
+		return err
+	}
 
 	fetchTimeout, _, err := appConfig.GetFloat(config.SettingFetchTimeout, flagOverride(cmd, "fetch-timeout"))
 	if err != nil {
@@ -230,17 +261,33 @@ func doResearch(cmd *cobra.Command, args []string) error {
 	rFlags.searchMaxSources = searchMaxSources
 	rFlags.searchAPIKey = searchAPIKey
 	rFlags.searchAPIHeader = searchAPIHeader
+	rFlags.searchProvider = searchProvider
+	rFlags.searchScrappingURL = searchScrappingURL
+	rFlags.searchScrappingTimeout = searchScrappingTimeout
+	rFlags.searchScrappingAPIKey = searchScrappingAPIKey
+	rFlags.searchScrappingHeader = searchScrappingHeader
 	rFlags.fetchTimeout = fetchTimeout
 	rFlags.maxSize = int64(fetchMaxSize)
 	rFlags.maxWords = fetchMaxWords
 
 	// Validate URL-only mode configuration (when URLs are provided without search)
 	urlsProvided := len(rFlags.urls) > 0
-	searchConfigured := rFlags.searchBaseURL != ""
+	// "Search configured" is provider-aware (v0.10, issue #184): the selected
+	// backend must have the endpoint it needs.
+	searchSettings := factory.Settings{
+		Provider:         rFlags.searchProvider,
+		SearxNG:          factory.SearxNGSettings{BaseURL: rFlags.searchBaseURL},
+		ScrappingService: factory.ScrappingServiceSettings{BaseURL: rFlags.searchScrappingURL},
+	}
+	searchConfigured := searchSettings.Configured()
 
 	// Validate at least one source mode is configured
 	if !urlsProvided && !searchConfigured {
-		return errors.New("at least one source mode required: provide --url(s) or configure --search-base-url, SEARXNG_BASE_URL, or search.base_url in the config file")
+		hint := "--search-base-url, SEARXNG_BASE_URL, or search.base_url in the config file"
+		if searchSettings.EffectiveProvider() == search.ProviderScrappingService {
+			hint = "search.scrapping_service.base_url, SCRAPPING_SERVICE_BASE_URL, or --search-provider scrapping-service in the config file"
+		}
+		return fmt.Errorf("at least one source mode required: provide --url(s) or configure %s", hint)
 	}
 
 	// Set up fetcher config
@@ -343,6 +390,12 @@ func buildSupplementConfig() workflow.Config {
 		SearchTimeRange:  rFlags.searchTimeRange,
 		SearchAPIKey:     rFlags.searchAPIKey,
 		SearchAPIHeader:  rFlags.searchAPIHeader,
+		SearchProvider:   rFlags.searchProvider,
+
+		SearchScrappingURL:       rFlags.searchScrappingURL,
+		SearchScrappingTimeout:   rFlags.searchScrappingTimeout,
+		SearchScrappingAPIKey:    rFlags.searchScrappingAPIKey,
+		SearchScrappingAPIHeader: rFlags.searchScrappingHeader,
 	}
 }
 
@@ -367,6 +420,12 @@ func buildDiscoveryConfig() workflow.Config {
 		SearchTimeRange:  rFlags.searchTimeRange,
 		SearchAPIKey:     rFlags.searchAPIKey,
 		SearchAPIHeader:  rFlags.searchAPIHeader,
+		SearchProvider:   rFlags.searchProvider,
+
+		SearchScrappingURL:       rFlags.searchScrappingURL,
+		SearchScrappingTimeout:   rFlags.searchScrappingTimeout,
+		SearchScrappingAPIKey:    rFlags.searchScrappingAPIKey,
+		SearchScrappingAPIHeader: rFlags.searchScrappingHeader,
 	}
 }
 

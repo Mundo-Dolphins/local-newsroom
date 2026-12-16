@@ -235,7 +235,14 @@ func formatForResume(m *run.Manifest, current string) string {
 // fail before anything is created.
 func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Config, ovs map[string]config.Override, store *workspace.Store) (*Plan, error) {
 	urls := dedupeURLs(intent.URLs)
-	searchConfigured := r.searchBaseURL != ""
+	// "Search configured" is provider-aware (v0.10, issue #184): it asks
+	// whether the *selected* backend has the endpoint it needs, not whether
+	// SearXNG happens to have a URL. A legacy configuration that only sets
+	// search.base_url still resolves provider "searxng" and so behaves as
+	// before.
+	searchSettings := r.searchSettings()
+	searchConfigured := searchSettings.Configured()
+	searchHint := searchConfigHint(searchSettings)
 
 	// Derive the source mode when the caller left it empty (historical CLI
 	// behavior), then enforce the per-mode invariants.
@@ -249,7 +256,7 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 		}
 	}
 	if len(urls) == 0 && !searchConfigured {
-		return nil, errors.New("no sources configured: provide --url (repeatable) and/or --search-base-url (or SEARXNG_BASE_URL / search.base_url)")
+		return nil, fmt.Errorf("no sources configured: provide --url (repeatable) and/or %s", searchHint)
 	}
 	switch mode {
 	case run.SourceModeExplicit:
@@ -265,7 +272,7 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 		return nil, fmt.Errorf("invalid source mode %q", mode)
 	}
 	if intent.FollowUp && !searchConfigured {
-		return nil, errors.New("follow-up is enabled but no search provider is configured (--search-base-url, SEARXNG_BASE_URL, or search.base_url)")
+		return nil, fmt.Errorf("follow-up is enabled but no search provider is configured (%s)", searchHint)
 	}
 
 	// --- Editorial publication preset (external bundle) -------------------
@@ -457,6 +464,9 @@ func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Overrid
 		return nil, err
 	}
 
+	if r.searchProvider, _, err = resolve(config.SettingSearchProvider); err != nil {
+		return nil, err
+	}
 	if r.searchBaseURL, _, err = resolve(config.SettingSearchBaseURL); err != nil {
 		return nil, err
 	}
@@ -475,6 +485,22 @@ func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Overrid
 		return nil, err
 	}
 	if r.maxSources, _, err = resolveInt(config.SettingSearchMaxSources); err != nil {
+		return nil, err
+	}
+
+	// scrapping-service backend settings (v0.10, issue #184). They resolve
+	// unconditionally so `config show` reports them like every other setting,
+	// but only the selected provider consumes them.
+	if r.searchScrappingURL, _, err = resolve(config.SettingSearchScrappingURL); err != nil {
+		return nil, err
+	}
+	if r.searchScrappingTimeout, _, err = resolveFloat(config.SettingSearchScrappingTimeout); err != nil {
+		return nil, err
+	}
+	if r.searchScrappingAPIKey, _, err = resolve(config.SettingSearchScrappingAPIKey); err != nil {
+		return nil, err
+	}
+	if r.searchScrappingHeader, _, err = resolve(config.SettingSearchScrappingAPIHeader); err != nil {
 		return nil, err
 	}
 

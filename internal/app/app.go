@@ -18,6 +18,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/resume"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/review"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
@@ -127,10 +128,23 @@ func (a *App) Info() (Info, error) {
 		info.LLMModel = v
 	}
 	info.LLMConfigured = info.LLMBaseURL != "" && info.LLMModel != ""
-	if v, _, err := a.get(config.SettingSearchBaseURL); err == nil {
-		info.SearchBaseURL = v
+	// Search provider selection (v0.10, issue #184): resolve the selected
+	// backend first, then ask *that* backend whether it is configured. A
+	// configuration that only sets search.base_url resolves provider
+	// "searxng" and reports exactly what it reported before.
+	searchSettings := factory.Settings{}
+	if v, _, err := a.get(config.SettingSearchProvider); err == nil {
+		searchSettings.Provider = v
 	}
-	info.SearchConfigured = info.SearchBaseURL != ""
+	if v, _, err := a.get(config.SettingSearchBaseURL); err == nil {
+		searchSettings.SearxNG.BaseURL = v
+	}
+	if v, _, err := a.get(config.SettingSearchScrappingURL); err == nil {
+		searchSettings.ScrappingService.BaseURL = v
+	}
+	info.SearchProvider = searchSettings.EffectiveProvider()
+	info.SearchBaseURL = searchSettings.BaseURL()
+	info.SearchConfigured = searchSettings.Configured()
 	if v, _, err := a.get(config.SettingOutputFormat); err == nil {
 		info.OutputFormat = v
 	}

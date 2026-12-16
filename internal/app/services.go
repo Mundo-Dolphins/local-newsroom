@@ -24,7 +24,8 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/renderers"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
-	"github.com/Mundo-Dolphins/local-newsroom/internal/search/searxng"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/verifier"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/writer"
 )
@@ -35,39 +36,47 @@ import (
 // is duplicated between front ends.
 
 type runResolved struct {
-	llmBaseURL        string
-	llmModel          string
-	llmAPIKey         string
-	llmTimeout        float64
-	searchBaseURL     string
-	searchLanguage    string
-	searchTimeRange   string
-	searchMaxQueries  int
-	searchResults     int
-	maxSources        int
-	fetchTimeout      float64
-	fetchMaxSize      int
-	fetchMaxWords     int
-	archiveDB         string
-	archiveSet        bool
-	archiveTopK       int
-	memoryEnabled     bool
-	memorySet         bool
-	memoryDBPath      string
-	memoryMaxEntities int
-	profilesRoot      string
-	profilesName      string
-	profilesNameSet   bool
-	bundleRoot        string
-	publication       string
-	language          string
-	languageSource    string
-	temperature       float64
-	maxTokens         int
-	tone              string
-	format            string
-	formatSource      string
-	quality           float64
+	llmBaseURL      string
+	llmModel        string
+	llmAPIKey       string
+	llmTimeout      float64
+	searchProvider  string
+	searchBaseURL   string
+	searchLanguage  string
+	searchTimeRange string
+	// searchScrapping* are the scrapping-service backend settings
+	// (v0.10, issue #184); they are only consulted when searchProvider
+	// selects that backend.
+	searchScrappingURL     string
+	searchScrappingTimeout float64
+	searchScrappingAPIKey  string
+	searchScrappingHeader  string
+	searchMaxQueries       int
+	searchResults          int
+	maxSources             int
+	fetchTimeout           float64
+	fetchMaxSize           int
+	fetchMaxWords          int
+	archiveDB              string
+	archiveSet             bool
+	archiveTopK            int
+	memoryEnabled          bool
+	memorySet              bool
+	memoryDBPath           string
+	memoryMaxEntities      int
+	profilesRoot           string
+	profilesName           string
+	profilesNameSet        bool
+	bundleRoot             string
+	publication            string
+	language               string
+	languageSource         string
+	temperature            float64
+	maxTokens              int
+	tone                   string
+	format                 string
+	formatSource           string
+	quality                float64
 }
 
 // newLLMClient builds the shared OpenAI-compatible LLM client from the
@@ -81,6 +90,39 @@ func (r *runResolved) newLLMClient() *llm.OpenAICompatClient {
 		Temperature:     r.temperature,
 		MaxOutputTokens: r.maxTokens,
 	})
+}
+
+// searchSettings maps the resolved run settings onto the search factory
+// input. It is the only place the app layer translates configuration into a
+// backend selection, so the run stack and `search check` cannot disagree
+// about which backend a run would use.
+func (r *runResolved) searchSettings() factory.Settings {
+	return factory.Settings{
+		Provider: r.searchProvider,
+		SearxNG: factory.SearxNGSettings{
+			BaseURL:   r.searchBaseURL,
+			UserAgent: "local-newsroom/0.5",
+		},
+		ScrappingService: factory.ScrappingServiceSettings{
+			BaseURL:     r.searchScrappingURL,
+			APIKey:      r.searchScrappingAPIKey,
+			APIHeader:   r.searchScrappingHeader,
+			HTTPTimeout: time.Duration(r.searchScrappingTimeout * float64(time.Second)),
+		},
+	}
+}
+
+// searchConfigHint names the settings that would make the selected backend
+// usable, so a "search is not configured" error points at the right keys
+// instead of always blaming search.base_url.
+func searchConfigHint(s factory.Settings) string {
+	switch s.EffectiveProvider() {
+	case search.ProviderScrappingService:
+		return "set search.scrapping_service.base_url (or SCRAPPING_SERVICE_BASE_URL) " +
+			"and select it with search.provider: scrapping-service"
+	default:
+		return "--search-base-url (or SEARXNG_BASE_URL / search.base_url)"
+	}
 }
 
 // serviceInputs carries the resolved inputs for stage service construction.
@@ -114,11 +156,9 @@ func buildRunServices(ctx context.Context, cfg orchestrator.Config, in serviceIn
 	}
 	cfg.Planner = plannerService
 
-	if r.searchBaseURL != "" {
-		provider, err := searxng.NewProvider(&searxng.Config{
-			BaseURL:   r.searchBaseURL,
-			UserAgent: "local-newsroom/0.5",
-		})
+	settings := r.searchSettings()
+	if settings.Configured() {
+		provider, err := factory.Build(settings)
 		if err != nil {
 			return cfg, fmt.Errorf("search provider: %w", err)
 		}
@@ -259,7 +299,7 @@ func buildRunServices(ctx context.Context, cfg orchestrator.Config, in serviceIn
 
 	if in.followUp {
 		if cfg.SearchProvider == nil {
-			return cfg, errors.New("follow-up is enabled for this run but no search provider is configured (search.base_url)")
+			return cfg, fmt.Errorf("follow-up is enabled for this run but no search provider is configured (%s)", searchConfigHint(in.resolved.searchSettings()))
 		}
 		cfg.FollowUp = orchestrator.NewFollowUpService(
 			followup.New(followup.FollowUpConfig{TimeNow: time.Now}),
