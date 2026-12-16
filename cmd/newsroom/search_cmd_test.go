@@ -1,0 +1,316 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/searchcheck"
+)
+
+// writeSearchConfig writes a minimal configuration and returns its path.
+func writeSearchConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "newsroom.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return path
+}
+
+// runSearchCheck drives the command through the root exactly the way main()
+// does, and returns what it printed together with the exit code it asked for.
+func runSearchCheck(t *testing.T, args ...string) (string, int, error) {
+	t.Helper()
+	var buf bytes.Buffer
+	rootCmd.SetOut(&buf)
+	t.Cleanup(func() { rootCmd.SetOut(nil) })
+
+	err := runCommand(t, args...)
+
+	code := 0
+	if err != nil {
+		var ee *exitError
+		if errors.As(err, &ee) {
+			code = ee.code
+		} else {
+			code = 1
+		}
+	}
+	return buf.String(), code, err
+}
+
+// TestSearchCheckExitsNonZeroWhenNothingIsUsable is the contract the ticket
+// asks for: a check that found no working backend must fail the command.
+func TestSearchCheckExitsNonZeroWhenNothingIsUsable(t *testing.T) {
+	cfg := writeSearchConfig(t, "search:\n  provider: searxng\n  base_url: http://127.0.0.1:1/search\n")
+
+	out, code, err := runSearchCheck(t,
+		"search", "check", "--config", cfg, "--workspace-root", t.TempDir())
+	if code != exitCodeSearchUnusable {
+		t.Fatalf("exit code = %d, want %d\n%s", code, exitCodeSearchUnusable, out)
+	}
+	if err == nil {
+		t.Fatal("the command should report a failure")
+	}
+	if !strings.Contains(out, "NOT usable") {
+		t.Errorf("output should say the environment is not usable:\n%s", out)
+	}
+	if !strings.Contains(out, "searxng") {
+		t.Errorf("output should name the backend:\n%s", out)
+	}
+}
+
+// TestSearchCheckSucceedsOnAWorkingBackend keeps the happy path at exit zero.
+func TestSearchCheckSucceedsOnAWorkingBackend(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"t","url":"https://e.com/1","publishedAt":"2026-12-15T10:00:00Z"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	root := t.TempDir()
+	cfg := writeSearchConfig(t, "search:\n  provider: searxng\n  base_url: "+srv.URL+"\n")
+
+	out, code, err := runSearchCheck(t, "search", "check", "--config", cfg, "--workspace-root", root)
+	if code != 0 || err != nil {
+		t.Fatalf("code = %d, err = %v\n%s", code, err, out)
+	}
+	if !strings.Contains(out, "search is usable") {
+		t.Errorf("output = %q", out)
+	}
+
+	// The panels read the record the command left behind.
+	if _, err := os.Stat(filepath.Join(root, "state", searchcheck.StateName)); err != nil {
+		t.Errorf("the check should record its state: %v", err)
+	}
+}
+
+// TestSearchCheckKeepsTheCredentialOutOfEveryOutput is the security property
+// the ticket states explicitly, asserted end to end through the command. The
+// credential enters the way the configuration allows: an environment
+// reference, never a literal in the file.
+func TestSearchCheckKeepsTheCredentialOutOfEveryOutput(t *testing.T) {
+	const secret = "sk-searchcheck-credential-0123456789"
+	t.Setenv("NEWSROOM_TEST_SEARCH_KEY", secret)
+
+	// The backend refuses the key and echoes it back, which is what a proxy
+	// or an error page does with a bad request.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"detail":"refused: ` + secret + `"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	root := t.TempDir()
+	cfg := writeSearchConfig(t, "search:\n  provider: searxng\n  base_url: "+srv.URL+"\n  api_key:\n    env: NEWSROOM_TEST_SEARCH_KEY\n")
+
+	out, code, _ := runSearchCheck(t, "search", "check", "--config", cfg, "--workspace-root", root)
+	if code != exitCodeSearchUnusable {
+		t.Fatalf("code = %d, want a failure\n%s", code, out)
+	}
+	if strings.Contains(out, secret) {
+		t.Errorf("the output leaked the credential:\n%s", out)
+	}
+
+	state, err := os.ReadFile(filepath.Join(root, "state", searchcheck.StateName))
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	if strings.Contains(string(state), secret) {
+		t.Errorf("the state file leaked the credential:\n%s", state)
+	}
+}
+
+// TestSearchCheckJSONIsMachineReadable keeps the --json form valid and
+// complete: a script should not have to scrape the human output.
+func TestSearchCheckJSONIsMachineReadable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := writeSearchConfig(t, "search:\n  provider: searxng\n  base_url: "+srv.URL+"\n")
+	out, _, _ := runSearchCheck(t,
+		"search", "check", "--json", "--config", cfg, "--workspace-root", t.TempDir())
+
+	var report searchcheck.Report
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("the output is not valid JSON: %v\n%s", err, out)
+	}
+	if len(report.Results) != 1 || report.Results[0].Name != search.ProviderSearxNG {
+		t.Errorf("report = %+v", report)
+	}
+	if report.Query == "" {
+		t.Error("the report should name the query it ran")
+	}
+}
+
+// TestSearchCheckChecksOnlyTheNamedProvider keeps --provider useful: an
+// operator debugging one backend should not have to read about the others.
+func TestSearchCheckChecksOnlyTheNamedProvider(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"t","url":"https://e.com/1"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := writeSearchConfig(t, `search:
+  provider: searxng
+  providers:
+    - searxng
+    - scrapping-service
+  base_url: `+srv.URL+`
+  scrapping_service:
+    base_url: http://127.0.0.1:1
+`)
+
+	out, code, err := runSearchCheck(t,
+		"search", "check", "--provider", search.ProviderSearxNG,
+		"--config", cfg, "--workspace-root", t.TempDir())
+	if code != 0 || err != nil {
+		t.Fatalf("code = %d, err = %v\n%s", code, err, out)
+	}
+	if strings.Contains(out, search.ProviderScrappingService) {
+		t.Errorf("only the named provider should be checked:\n%s", out)
+	}
+}
+
+// TestSearchCheckRejectsAnUnknownProvider keeps a typo from silently checking
+// something else.
+func TestSearchCheckRejectsAnUnknownProvider(t *testing.T) {
+	cfg := writeSearchConfig(t, "search:\n  provider: searxng\n  base_url: http://127.0.0.1:1\n")
+
+	_, code, err := runSearchCheck(t,
+		"search", "check", "--provider", "no-such-backend", "--config", cfg, "--workspace-root", t.TempDir())
+	if code == 0 || err == nil {
+		t.Fatal("an unknown provider must fail")
+	}
+	if !strings.Contains(err.Error(), "no-such-backend") {
+		t.Errorf("the error should name the provider: %v", err)
+	}
+}
+
+// TestSearchCheckHonoursTheQueryFlag lets an operator reproduce a failing
+// search instead of the canned one.
+func TestSearchCheckHonoursTheQueryFlag(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query().Get("q")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := writeSearchConfig(t, "search:\n  provider: searxng\n  base_url: "+srv.URL+"\n")
+	if _, code, _ := runSearchCheck(t,
+		"search", "check", "--query", "juwan jennings", "--config", cfg, "--workspace-root", t.TempDir()); code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	if got != "juwan jennings" {
+		t.Errorf("query sent = %q", got)
+	}
+}
+
+// TestSearchCheckWithoutAConfiguration explains itself instead of failing
+// quietly: an operator with no search section needs to know what to add.
+func TestSearchCheckWithoutAConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeSearchConfig(t, "schema_version: 1\n")
+
+	out, code, err := runSearchCheck(t, "search", "check", "--config", cfg, "--workspace-root", dir)
+	if code != exitCodeSearchUnusable || err == nil {
+		t.Fatalf("code = %d, err = %v", code, err)
+	}
+	if !strings.Contains(out, "[fail]") {
+		t.Errorf("an unconfigured backend should render as a failure:\n%s", out)
+	}
+	if !strings.Contains(out, "search.base_url") {
+		t.Errorf("output should name the setting to add:\n%s", out)
+	}
+}
+
+// TestSearchCheckReadsTheScrappingServiceReport keeps the capabilities the
+// ticket asks for visible from the command, not only from the library.
+func TestSearchCheckReadsTheScrappingServiceReport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","version":"1.4.0","service":"scraper-api"}`))
+		case "/ready":
+			_, _ = w.Write([]byte(`{"status":"ok","checks":{"cache":"ok"}}`))
+		default:
+			_, _ = w.Write([]byte(`{
+				"default_provider":"duckduckgo",
+				"verticals":["web","news"],
+				"time_ranges":["day","week"],
+				"providers":[{"name":"duckduckgo","available":true,"max_results":25}]
+			}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := writeSearchConfig(t, "search:\n  provider: scrapping-service\n  scrapping_service:\n    base_url: "+srv.URL+"\n")
+	out, code, _ := runSearchCheck(t, "search", "check", "--config", cfg, "--workspace-root", t.TempDir())
+	if code != 0 {
+		t.Fatalf("code = %d\n%s", code, out)
+	}
+	for _, want := range []string{"health ok", "version 1.4.0", "duckduckgo", "news"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output is missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestSearchCheckMakesAFailureActionable keeps the ticket's requirement that
+// every verdict is followed by something the operator can do about it.
+func TestSearchCheckMakesAFailureActionable(t *testing.T) {
+	cfg := writeSearchConfig(t, "search:\n  provider: searxng\n  base_url: http://127.0.0.1:1\n")
+
+	out, code, _ := runSearchCheck(t,
+		"search", "check", "--config", cfg, "--workspace-root", t.TempDir())
+	if code != exitCodeSearchUnusable {
+		t.Fatalf("code = %d", code)
+	}
+	if !strings.Contains(out, "fix") {
+		t.Errorf("a failure should carry a fix line:\n%s", out)
+	}
+	if !strings.Contains(strings.ToLower(out), "listening") {
+		t.Errorf("a refused connection should say nothing is listening:\n%s", out)
+	}
+}
+
+// TestSearchCheckDefaultsAreSane pins the defaults the command advertises in
+// its help text.
+func TestSearchCheckDefaultsAreSane(t *testing.T) {
+	if searchcheck.DefaultQuery == "" {
+		t.Error("the default query should not be empty")
+	}
+	if searchcheck.DefaultLimit <= 0 {
+		t.Errorf("default limit = %d", searchcheck.DefaultLimit)
+	}
+	if searchcheck.DefaultTimeout <= 0 {
+		t.Errorf("default timeout = %v", searchcheck.DefaultTimeout)
+	}
+	// Every other exitError code in the CLI, so the new one cannot collide.
+	for _, other := range []int{1, 2, 3, 4, 5} {
+		if exitCodeSearchUnusable == other {
+			t.Errorf("the unusable-search exit code collides with %d", other)
+		}
+	}
+	_ = time.Second
+	_ = config.SettingSearchProvider
+	_ = context.Background
+}

@@ -384,6 +384,67 @@ provider answered (`search_provider`) and the full order tried
 (`search_providers_attempted`), alongside the configured order in the run's
 configuration snapshot.
 
+#### Checking the search environment
+
+`newsroom search check` answers "will a run find sources right now?" without
+running one. It reports, per configured provider, the endpoint it resolved to,
+whether the backend is reachable, whether the credential was accepted, and a
+small test query with its result count and latency:
+
+```bash
+newsroom search check
+newsroom search check --provider scrapping-service --query "tuca pelfrey"
+newsroom search check --json
+```
+
+Every verdict is followed by something to do about it, so a failure names the
+setting or the firewall rule rather than just the symptom:
+
+```
+search check — 2026-12-16T12:04:11+01:00
+  query: "Miami Dolphins"
+
+  [ok] searxng
+        endpoint  http://raspberrypi:8080
+        results   5 in 210ms
+
+  [down] scrapping-service
+        endpoint  http://mac-studio:8000
+        error     transport_error: dial tcp: connect: connection refused
+        fix       connection refused: nothing is listening on that address; ...
+
+search is NOT usable: no configured provider can serve a query
+```
+
+The rules the command follows:
+
+- It **checks each configured backend on its own**, not the fallback chain: the
+  question is which backends work, not which one wins.
+- **Degraded still counts as usable.** A service that answers with warnings,
+  or whose own health is degraded, serves queries; the command reports it and
+  keeps going.
+- The exit code is **non-zero only when no configured provider is usable**, so
+  the command is safe in a pre-flight script.
+- For `scrapping-service` it also shows the service's **self-report**:
+  capabilities (enabled backends, verticals, time ranges, maximum results) and
+  health/readiness when the service exposes them. An endpoint the service does
+  not have is reported as "not reported", never as a failure.
+- **No output carries a credential.** Endpoints are redacted, messages are
+  passed through the same sanitizer the run artifacts use, and the recorded
+  state holds only verdicts.
+
+The last check is recorded in `<workspace root>/state/search-check.json`, and
+the TUI and web environment panels show the selected provider together with
+whether the last check passed and how long ago it ran. A workspace that has
+never been checked simply shows nothing.
+
+| Flag | Required | Description |
+|------|----------|-------------|
+| `--provider` | No | Check only this backend (default: every configured one) |
+| `--query` | No | Test query (default: `Miami Dolphins`) |
+| `--workspace-root` | No | Workspace root where the result is recorded (default: `.newsroom`) |
+| `--json` | No | Print the report as JSON |
+
 #### Supplement mode (explicit URLs + discovered sources)
 
 ```bash

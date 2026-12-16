@@ -96,6 +96,17 @@ search:
       env: SCRAPPING_SERVICE_API_KEY
     api_header: Authorization
 
+  # Verify this configuration before a run depends on it:
+  #
+  #   newsroom search check
+  #
+  # reports, per configured backend, the resolved endpoint, reachability,
+  # whether the credential was accepted, and a test query with its result
+  # count and latency. It writes the verdict to
+  # <workspace root>/state/search-check.json, which the TUI and web
+  # environment panels display. The exit code is non-zero only when no
+  # configured provider is usable.
+
 # ---------------------------------------------------------------------------
 # Embedding: model used for archive search (vector similarity).
 # ---------------------------------------------------------------------------

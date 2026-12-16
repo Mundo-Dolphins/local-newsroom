@@ -19,6 +19,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/review"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/searchcheck"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
@@ -149,6 +150,22 @@ func (a *App) Info() (Info, error) {
 	info.SearchProviders = searchSettings.EffectiveProviders()
 	info.SearchBaseURL = searchSettings.BaseURL()
 	info.SearchConfigured = searchSettings.Configured()
+	// The last check (v0.10, issue #188) is read from the workspace state the
+	// CLI writes. No record is the normal case for a workspace that has never
+	// been checked, so an unreadable state file is ignored rather than
+	// surfaced: the environment panel degrades to "never checked".
+	if rec, ok, err := searchcheck.Load(a.store); err == nil && ok {
+		status := ""
+		if summary, found := rec.For(info.SearchProvider); found {
+			status = string(summary.Status)
+		}
+		info.SearchCheck = &SearchCheckInfo{
+			CheckedAt: rec.CheckedAt,
+			Provider:  rec.Provider,
+			Status:    status,
+			OK:        rec.OK(),
+		}
+	}
 	if v, _, err := a.get(config.SettingOutputFormat); err == nil {
 		info.OutputFormat = v
 	}

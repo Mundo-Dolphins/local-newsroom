@@ -109,6 +109,11 @@ type InfoResponse struct {
 	// the order the backends are tried. It has more than one entry only when
 	// a chain is configured.
 	SearchProviders []string `json:"search_providers,omitempty"`
+	// SearchCheck is the outcome of the last "newsroom search check"
+	// (v0.10, issue #188), or omitted when no check has been recorded. It is
+	// the environment panel's evidence: which backend was checked and whether
+	// it could serve a query.
+	SearchCheck *SearchCheckResponse `json:"search_check,omitempty"`
 	// DefaultFormat is the configured default output format ("" unset).
 	DefaultFormat string `json:"default_format,omitempty"`
 	// DefaultProfile is the configured profiles.name ("" unset).
@@ -323,6 +328,7 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 		SearchBaseURL:    run.RedactSecrets(info.SearchBaseURL),
 		SearchProvider:   info.SearchProvider,
 		SearchProviders:  info.SearchProviders,
+		SearchCheck:      searchCheckResponse(info.SearchCheck),
 		DefaultFormat:    info.OutputFormat,
 		DefaultProfile:   info.ProfilesDefault,
 		ProfilePreset:    info.ProfilePreset,
@@ -506,6 +512,37 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(append(buf, '\n'))
+}
+
+// SearchCheckResponse is the last recorded search check (v0.10, issue #188).
+//
+// It is the environment panel's evidence that the configured backend was
+// reachable and accepted the credential, and when that was last verified. Omitted
+// entirely when the workspace has no recorded check, so a browser can tell
+// "never checked" from "checked and broken" without a special value.
+type SearchCheckResponse struct {
+	// CheckedAt is when the check ran (RFC 3339).
+	CheckedAt string `json:"checked_at"`
+	// Provider is the backend a run would use.
+	Provider string `json:"provider,omitempty"`
+	// Status is that backend's verdict ("ok", "degraded", "unreachable", ...);
+	// empty when the recorded check did not cover it.
+	Status string `json:"status,omitempty"`
+	// OK reports whether the check found at least one usable backend.
+	OK bool `json:"ok"`
+}
+
+// searchCheckResponse maps the persisted check onto the wire, or returns nil.
+func searchCheckResponse(in *app.SearchCheckInfo) *SearchCheckResponse {
+	if in == nil {
+		return nil
+	}
+	return &SearchCheckResponse{
+		CheckedAt: in.CheckedAt.UTC().Format(time.RFC3339),
+		Provider:  in.Provider,
+		Status:    in.Status,
+		OK:        in.OK,
+	}
 }
 
 func profileResponses(in []app.ProfileOption) []ProfileResponse {

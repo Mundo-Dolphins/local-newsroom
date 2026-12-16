@@ -504,3 +504,81 @@ func TestSearchProvenanceLine(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchCheckNote covers the environment line's evidence about search
+// (v0.10, issue #188): the verdict first, then how old the evidence is.
+func TestSearchCheckNote(t *testing.T) {
+	now := time.Now()
+
+	if got := searchCheckNote(nil); got != "" {
+		t.Errorf("no record should say nothing, got %q", got)
+	}
+
+	cases := []struct {
+		name  string
+		check *SearchCheckInfo
+		want  []string
+	}{
+		{
+			name:  "passed",
+			check: &SearchCheckInfo{CheckedAt: now, Provider: "searxng", Status: "ok", OK: true},
+			want:  []string{"last check passed"},
+		},
+		{
+			name:  "degraded is still usable",
+			check: &SearchCheckInfo{CheckedAt: now, Provider: "scrapping-service", Status: "degraded", OK: true},
+			want:  []string{"last check degraded"},
+		},
+		{
+			name:  "failed",
+			check: &SearchCheckInfo{CheckedAt: now, Provider: "searxng", Status: "unreachable"},
+			want:  []string{"last check failed"},
+		},
+		{
+			name:  "no verdict recorded",
+			check: &SearchCheckInfo{CheckedAt: now, Provider: "searxng", OK: true},
+			want:  []string{"last check passed"},
+		},
+	}
+
+	for _, tc := range cases {
+		got := searchCheckNote(tc.check)
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: searchCheckNote() = %q, want it to contain %q", tc.name, got, want)
+			}
+		}
+		// A check from the recent past is shown with its age.
+		if !strings.Contains(got, "ago") {
+			t.Errorf("%s: searchCheckNote() = %q, want an age", tc.name, got)
+		}
+	}
+}
+
+// TestSearchCheckNoteWithoutATimestamp keeps a record with no timestamp
+// readable instead of printing a nonsense age.
+func TestSearchCheckNoteWithoutATimestamp(t *testing.T) {
+	got := searchCheckNote(&SearchCheckInfo{Provider: "searxng", OK: true})
+	if got != "last check passed" {
+		t.Errorf("got %q, want the verdict only", got)
+	}
+}
+
+// TestFormatSince covers the age renderer the note relies on.
+func TestFormatSince(t *testing.T) {
+	cases := []struct {
+		in   time.Duration
+		want string
+	}{
+		{0, "just now"},
+		{30 * time.Second, "just now"},
+		{5 * time.Minute, "5m"},
+		{3 * time.Hour, "3h"},
+		{50 * time.Hour, "2d"},
+	}
+	for _, tc := range cases {
+		if got := formatSince(tc.in); got != tc.want {
+			t.Errorf("formatSince(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

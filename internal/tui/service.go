@@ -41,6 +41,10 @@ type Service = app.Service
 // Info is the environment summary shown to the user.
 type Info = app.Info
 
+// SearchCheckInfo is the persisted outcome of the last search check
+// (v0.10, issue #188).
+type SearchCheckInfo = app.SearchCheckInfo
+
 // ProfileOption is one selectable editorial profile.
 type ProfileOption = app.ProfileOption
 

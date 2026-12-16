@@ -104,6 +104,14 @@ func (e *ServiceError) Is(target error) bool {
 	return false
 }
 
+// HTTPStatus reports the HTTP status the service answered with (0 for a
+// transport failure, where no response arrived).
+//
+// It lets a caller tell "the service refused our credential" from "the
+// service is broken" without re-parsing the message, which is what a
+// diagnostics command needs.
+func (e *ServiceError) HTTPStatus() int { return e.Status }
+
 // Unavailable reports whether the failure is an availability problem, which
 // is the question a caller weighing another backend has to answer
 // (see search.Unavailable).

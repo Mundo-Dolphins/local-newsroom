@@ -173,6 +173,10 @@ var (
 	// outside the run directory, or is otherwise malformed.
 	ErrArtifactPath = errors.New("invalid artifact path")
 
+	// ErrStatePath indicates a workspace state name that is not a plain file
+	// name (empty, absolute, traversing, or a dotfile).
+	ErrStatePath = errors.New("invalid workspace state name")
+
 	// ErrSanitization indicates that sanitization failed to remove every
 	// detected secret from content that was about to be persisted. The
 	// content was NOT written (fail closed). The error deliberately names

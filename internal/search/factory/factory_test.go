@@ -447,3 +447,34 @@ func TestBuildChainFallsBackToTheDefaultsForAnUnsetBreakerConfiguration(t *testi
 		assert.Equal(t, fallback.DefaultCoolDown, s.CoolDown)
 	}
 }
+
+func TestBuildSingleKeepsTheAdapterUnwrapped(t *testing.T) {
+	// The self-report a backend makes about itself is only reachable through
+	// the adapter: the fallback wrapper is not a Diagnostician, so a check that
+	// wrapped the backend would never see the report.
+	provider, err := factory.BuildSingle(factory.Settings{
+		SearxNG: factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+	}, search.ProviderSearxNG)
+	require.NoError(t, err)
+
+	_, wrapped := provider.(*fallback.Provider)
+	assert.False(t, wrapped, "a single-backend build must not be wrapped, got %T", provider)
+	assert.Implements(t, (*search.Provider)(nil), provider)
+}
+
+func TestBuildSingleRefusesAnUnknownName(t *testing.T) {
+	_, err := factory.BuildSingle(factory.Settings{
+		SearxNG: factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+	}, "no-such-backend")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, factory.ErrInvalidConfig)
+	assert.Contains(t, err.Error(), "no-such-backend")
+}
+
+func TestBuildSingleRefusesAnIncompleteBackend(t *testing.T) {
+	// A backend the operator configured without the settings it needs must
+	// report that, rather than build something that fails on first use.
+	_, err := factory.BuildSingle(factory.Settings{}, search.ProviderSearxNG)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "base_url")
+}

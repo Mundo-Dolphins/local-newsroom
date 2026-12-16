@@ -113,13 +113,36 @@ async function loadStatus() {
       el(
         "span",
         { className: `status-item ${info.search_configured ? "ok" : "warn"}` },
-        info.search_configured ? "Search configured" : "Search not configured",
+        searchStatusLabel(info),
       ),
     );
   } catch (error) {
     mount(statusBar, el("span", { className: "status-item warn", text: "Info unavailable" }));
     console.error("info", error);
   }
+}
+
+/**
+ * Label the search environment item in the status bar.
+ *
+ * It names the backend a run would use and, when a check has been recorded,
+ * whether that backend passed it. "Configured" and "working" are different
+ * claims, and the bar is where an operator looks before starting a run.
+ *
+ * @param {object} info the /api/v1/info payload
+ * @returns {string} the label
+ */
+function searchStatusLabel(info) {
+  if (!info.search_configured) return "Search not configured";
+  const provider = info.search_provider || "search";
+  const check = info.search_check;
+  if (!check) return `Search ${provider} configured`;
+  if (check.ok) {
+    const note = check.status && check.status !== "ok" ? `, ${check.status}` : "";
+    return `Search ${provider} checked ok${note}`;
+  }
+  const status = check.status ? ` (${check.status})` : "";
+  return `Search ${provider} check failed${status}`;
 }
 
 loadStatus();

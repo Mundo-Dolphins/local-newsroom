@@ -29,8 +29,12 @@ type Provider struct {
 	capsURL string // absolute URL of GET /v1/search/capabilities
 }
 
-// Compile-time check that Provider implements search.Provider.
-var _ search.Provider = (*Provider)(nil)
+// Compile-time checks that Provider implements the contract, including the
+// optional self-report the diagnostics command reads (diagnostics.go).
+var (
+	_ search.Provider      = (*Provider)(nil)
+	_ search.Diagnostician = (*Provider)(nil)
+)
 
 // NewProvider creates a scrapping-service provider from config.
 // It returns an error wrapping ErrInvalidConfig when the configuration is
@@ -331,6 +335,34 @@ func (p *Provider) capabilities(ctx context.Context) (*Capabilities, error) {
 	return processCapabilities(ctx, p.client, p.capsURL, p.config)
 }
 
+// providerEntries lifts the service's provider report onto the contract's
+// shape, keeping unavailable entries so the report is complete.
+func providerEntries(raw []struct {
+	Name       string   `json:"name"`
+	Available  bool     `json:"available"`
+	Verticals  []string `json:"verticals"`
+	TimeRanges []string `json:"time_ranges"`
+	MaxResults *int     `json:"max_results"`
+}) []search.ProviderEntry {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]search.ProviderEntry, 0, len(raw))
+	for _, p := range raw {
+		entry := search.ProviderEntry{
+			Name:       p.Name,
+			Available:  p.Available,
+			Verticals:  p.Verticals,
+			TimeRanges: p.TimeRanges,
+		}
+		if p.MaxResults != nil {
+			entry.MaxResults = *p.MaxResults
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // checkCapabilities refuses a request the service has already said it cannot
 // serve, instead of sending it and waiting for a 400.
 //
@@ -451,6 +483,11 @@ type Capabilities struct {
 	MaxResults int
 	// DefaultProvider describes the routing mode for `provider: auto`.
 	DefaultProvider string
+	// Providers lists the backends behind the service, in routing order,
+	// including the ones it currently cannot route to. An operator reading a
+	// capability report wants to see "camofox: unavailable" as much as the
+	// engines that are up, so the reduction keeps every entry.
+	Providers []search.ProviderEntry
 }
 
 // capabilityEntry holds one in-flight or finished probe.
@@ -550,6 +587,7 @@ func fetchCapabilities(ctx context.Context, client *http.Client, url string) (*C
 		Verticals:       raw.Verticals,
 		TimeRanges:      raw.TimeRanges,
 		DefaultProvider: raw.DefaultProvider,
+		Providers:       providerEntries(raw.Providers),
 	}
 	// The report's unions already cover the available providers; the fallback
 	// below only matters for a service that omits them. A per-provider cap is

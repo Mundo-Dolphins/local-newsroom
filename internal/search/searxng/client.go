@@ -426,6 +426,14 @@ func (e *SearchError) Unavailable() bool {
 	return e.Status >= 500 || e.Status == http.StatusTooManyRequests
 }
 
+// HTTPStatus reports the HTTP status the instance answered with (0 when the
+// error is not an HTTP response).
+//
+// It lets a caller tell "the instance refused our credential" from "the
+// instance is broken" without importing this package, which is what a
+// diagnostics command needs.
+func (e *SearchError) HTTPStatus() int { return e.Status }
+
 func (e *SearchError) Is(target error) bool {
 	_, ok := target.(*SearchError)
 	return ok

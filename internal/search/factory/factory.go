@@ -319,6 +319,17 @@ func Build(s Settings) (search.Provider, error) {
 		fallback.CoolDown(s.FallbackCoolDown)), nil
 }
 
+// BuildSingle constructs the single backend named name, without the fallback
+// wrapper.
+//
+// A diagnostics command needs this: the question "is this backend healthy?"
+// is about the backend, not about the chain wrapped around it. Wrapping would
+// also hide the backend's own self-report, since the chain is not a
+// Diagnostician.
+func BuildSingle(s Settings, name string) (search.Provider, error) {
+	return buildOne(s, name)
+}
+
 // buildOne constructs the single backend named name.
 func buildOne(s Settings, name string) (search.Provider, error) {
 	b, ok := builders[name]
