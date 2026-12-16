@@ -516,6 +516,55 @@ func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Overrid
 		return nil, err
 	}
 
+	// Hosted backend settings (v0.10, issue #191). They resolve
+	// unconditionally so `config show` reports them like every other setting,
+	// but only the selected provider consumes them.
+	if r.searchBraveAPIKey, _, err = resolve(config.SettingSearchBraveAPIKey); err != nil {
+		return nil, err
+	}
+	if r.searchBraveURL, _, err = resolve(config.SettingSearchBraveURL); err != nil {
+		return nil, err
+	}
+	if r.searchBraveTimeout, _, err = resolveFloat(config.SettingSearchBraveTimeout); err != nil {
+		return nil, err
+	}
+	if r.searchBraveCountry, _, err = resolve(config.SettingSearchBraveCountry); err != nil {
+		return nil, err
+	}
+	if r.searchBraveSafe, _, err = resolve(config.SettingSearchBraveSafe); err != nil {
+		return nil, err
+	}
+	if r.searchBraveResults, _, err = resolveInt(config.SettingSearchBraveResults); err != nil {
+		return nil, err
+	}
+	if r.searchBraveMaxPages, _, err = resolveInt(config.SettingSearchBraveMaxPages); err != nil {
+		return nil, err
+	}
+	if r.searchMojeekAPIKey, _, err = resolve(config.SettingSearchMojeekAPIKey); err != nil {
+		return nil, err
+	}
+	if r.searchMojeekURL, _, err = resolve(config.SettingSearchMojeekURL); err != nil {
+		return nil, err
+	}
+	if r.searchMojeekTimeout, _, err = resolveFloat(config.SettingSearchMojeekTimeout); err != nil {
+		return nil, err
+	}
+	if r.searchMojeekLanguage, _, err = resolve(config.SettingSearchMojeekLanguage); err != nil {
+		return nil, err
+	}
+	if r.searchMojeekRestrictLanguage, _, err = resolveBool(config.SettingSearchMojeekRestrictLanguage); err != nil {
+		return nil, err
+	}
+	if r.searchMojeekSafe, _, err = resolveBool(config.SettingSearchMojeekSafe); err != nil {
+		return nil, err
+	}
+	if r.searchMojeekResults, _, err = resolveInt(config.SettingSearchMojeekResults); err != nil {
+		return nil, err
+	}
+	if r.searchMojeekMaxPages, _, err = resolveInt(config.SettingSearchMojeekMaxPages); err != nil {
+		return nil, err
+	}
+
 	if r.fetchTimeout, _, err = resolveFloat(config.SettingFetchTimeout); err != nil {
 		return nil, err
 	}

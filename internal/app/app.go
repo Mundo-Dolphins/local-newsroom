@@ -18,6 +18,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/resume"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/review"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/searchcheck"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
@@ -146,8 +147,26 @@ func (a *App) Info() (Info, error) {
 	if v, _, err := a.get(config.SettingSearchScrappingURL); err == nil {
 		searchSettings.ScrappingService.BaseURL = v
 	}
+	// The hosted backends (v0.10, issue #191) are configured by credential
+	// rather than endpoint: both publish a default host, so the key is what
+	// makes them usable.
+	if v, _, err := a.get(config.SettingSearchBraveAPIKey); err == nil {
+		searchSettings.Brave.APIKey = v
+	}
+	if v, _, err := a.get(config.SettingSearchMojeekAPIKey); err == nil {
+		searchSettings.Mojeek.APIKey = v
+	}
 	info.SearchProvider = searchSettings.EffectiveProvider()
 	info.SearchProviders = searchSettings.EffectiveProviders()
+	// A chain holding a billable backend says so here, once, rather than at
+	// each front end (v0.10, issue #191): the question "will this run cost
+	// anything?" is a property of the resolved chain, not of a display.
+	for _, name := range info.SearchProviders {
+		if search.IsPaid(name) {
+			info.SearchPaid = true
+			break
+		}
+	}
 	info.SearchBaseURL = searchSettings.BaseURL()
 	info.SearchConfigured = searchSettings.Configured()
 	// The last check (v0.10, issue #188) is read from the workspace state the

@@ -57,32 +57,53 @@ type runResolved struct {
 	searchScrappingTimeout float64
 	searchScrappingAPIKey  string
 	searchScrappingHeader  string
-	searchMaxQueries       int
-	searchResults          int
-	maxSources             int
-	fetchTimeout           float64
-	fetchMaxSize           int
-	fetchMaxWords          int
-	archiveDB              string
-	archiveSet             bool
-	archiveTopK            int
-	memoryEnabled          bool
-	memorySet              bool
-	memoryDBPath           string
-	memoryMaxEntities      int
-	profilesRoot           string
-	profilesName           string
-	profilesNameSet        bool
-	bundleRoot             string
-	publication            string
-	language               string
-	languageSource         string
-	temperature            float64
-	maxTokens              int
-	tone                   string
-	format                 string
-	formatSource           string
-	quality                float64
+	// searchBrave* and searchMojeek* are the hosted search backend settings
+	// (v0.10, issue #191). Both bill per request, so both resolve an
+	// unconditional credential and are only consulted when the operator has
+	// selected them.
+	searchBraveAPIKey    string
+	searchBraveURL       string
+	searchBraveTimeout   float64
+	searchBraveCountry   string
+	searchBraveSafe      string
+	searchBraveResults   int
+	searchBraveMaxPages  int
+	searchMojeekAPIKey   string
+	searchMojeekURL      string
+	searchMojeekTimeout  float64
+	searchMojeekLanguage string
+	// searchMojeekRestrictLanguage restricts Mojeek results to the configured
+	// language rather than merely favouring it.
+	searchMojeekRestrictLanguage bool
+	searchMojeekSafe             bool
+	searchMojeekResults          int
+	searchMojeekMaxPages         int
+	searchMaxQueries             int
+	searchResults                int
+	maxSources                   int
+	fetchTimeout                 float64
+	fetchMaxSize                 int
+	fetchMaxWords                int
+	archiveDB                    string
+	archiveSet                   bool
+	archiveTopK                  int
+	memoryEnabled                bool
+	memorySet                    bool
+	memoryDBPath                 string
+	memoryMaxEntities            int
+	profilesRoot                 string
+	profilesName                 string
+	profilesNameSet              bool
+	bundleRoot                   string
+	publication                  string
+	language                     string
+	languageSource               string
+	temperature                  float64
+	maxTokens                    int
+	tone                         string
+	format                       string
+	formatSource                 string
+	quality                      float64
 }
 
 // newLLMClient builds the shared OpenAI-compatible LLM client from the
@@ -103,6 +124,10 @@ func (r *runResolved) newLLMClient() *llm.OpenAICompatClient {
 // backend selection, so the run stack and `search check` cannot disagree
 // about which backend a run would use.
 func (r *runResolved) searchSettings() factory.Settings {
+	// Mojeek's language restriction is a pointer at the factory boundary so an
+	// unset value stays unset rather than resolving to "do not restrict",
+	// which is the opposite of the documented default.
+	restrictLanguage := r.searchMojeekRestrictLanguage
 	return factory.Settings{
 		Provider:          r.searchProvider,
 		Providers:         config.SplitProviders(r.searchProviderChain),
@@ -117,6 +142,25 @@ func (r *runResolved) searchSettings() factory.Settings {
 			APIKey:      r.searchScrappingAPIKey,
 			APIHeader:   r.searchScrappingHeader,
 			HTTPTimeout: time.Duration(r.searchScrappingTimeout * float64(time.Second)),
+		},
+		Brave: factory.BraveSettings{
+			APIKey:         r.searchBraveAPIKey,
+			BaseURL:        r.searchBraveURL,
+			HTTPTimeout:    time.Duration(r.searchBraveTimeout * float64(time.Second)),
+			Country:        r.searchBraveCountry,
+			SafeSearch:     r.searchBraveSafe,
+			ResultsPerPage: r.searchBraveResults,
+			MaxPages:       r.searchBraveMaxPages,
+		},
+		Mojeek: factory.MojeekSettings{
+			APIKey:           r.searchMojeekAPIKey,
+			BaseURL:          r.searchMojeekURL,
+			HTTPTimeout:      time.Duration(r.searchMojeekTimeout * float64(time.Second)),
+			Language:         r.searchMojeekLanguage,
+			RestrictLanguage: &restrictLanguage,
+			SafeSearch:       r.searchMojeekSafe,
+			ResultsPerPage:   r.searchMojeekResults,
+			MaxPages:         r.searchMojeekMaxPages,
 		},
 	}
 }
@@ -134,6 +178,12 @@ func searchConfigHint(s factory.Settings) string {
 	case search.ProviderScrappingService:
 		return "set search.scrapping_service.base_url (or SCRAPPING_SERVICE_BASE_URL) " +
 			"and select it with search.provider: scrapping-service"
+	case search.ProviderBrave:
+		return "set search.brave.api_key (or BRAVE_SEARCH_API_KEY) " +
+			"and select it with search.provider: brave; Brave bills every search request"
+	case search.ProviderMojeek:
+		return "set search.mojeek.api_key (or MOJEEK_API_KEY) " +
+			"and select it with search.provider: mojeek; Mojeek bills every search request"
 	default:
 		return "--search-base-url (or SEARXNG_BASE_URL / search.base_url)"
 	}

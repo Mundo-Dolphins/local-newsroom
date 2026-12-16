@@ -145,3 +145,84 @@ func TestDiscoveryUsesTheChainWhenTheHeadBackendIsDown(t *testing.T) {
 		t.Errorf("answering provider = %q, want scrapping-service", resp.ProviderInfo[fallback.InfoProvider])
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Issue #191: the hosted backends reach discovery with their cost bounds.
+// ---------------------------------------------------------------------------
+
+// TestSearchSettingsCarriesThePaidBounds pins that every setting which limits
+// spend on a billable backend survives the trip from the workflow config to
+// the factory. A setting dropped here is not a cosmetic loss: an operator who
+// lowered max_pages to save money would silently pay the adapter default.
+func TestSearchSettingsCarriesThePaidBounds(t *testing.T) {
+	w := New(Config{
+		Topic:                        "Miami Dolphins",
+		AutoDiscover:                 true,
+		SearchBraveAPIKey:            "bsk_live_test",
+		SearchBraveCountry:           "ES",
+		SearchBraveSafe:              "strict",
+		SearchBraveTimeout:           7,
+		SearchBraveResults:           3,
+		SearchBraveMaxPages:          2,
+		SearchMojeekAPIKey:           "mj_test",
+		SearchMojeekLanguage:         "es",
+		SearchMojeekRestrictLanguage: boolPtr(false),
+		SearchMojeekSafe:             true,
+		SearchMojeekTimeout:          9,
+		SearchMojeekResults:          5,
+		SearchMojeekMaxPages:         4,
+	})
+
+	s := w.searchSettings()
+	if s.Brave.Country != "ES" || s.Brave.SafeSearch != "strict" {
+		t.Errorf("brave country/safe = %q/%q, want ES/strict", s.Brave.Country, s.Brave.SafeSearch)
+	}
+	if s.Brave.HTTPTimeout != 7*time.Second {
+		t.Errorf("brave timeout = %v, want 7s", s.Brave.HTTPTimeout)
+	}
+	if s.Brave.ResultsPerPage != 3 || s.Brave.MaxPages != 2 {
+		t.Errorf("brave results/pages = %d/%d, want 3/2", s.Brave.ResultsPerPage, s.Brave.MaxPages)
+	}
+	if s.Mojeek.Language != "es" || !s.Mojeek.SafeSearch {
+		t.Errorf("mojeek language/safe = %q/%v, want es/true", s.Mojeek.Language, s.Mojeek.SafeSearch)
+	}
+	if s.Mojeek.RestrictLanguage == nil || *s.Mojeek.RestrictLanguage {
+		t.Errorf("mojeek restrict = %v, want a pointer to false", s.Mojeek.RestrictLanguage)
+	}
+	if s.Mojeek.HTTPTimeout != 9*time.Second {
+		t.Errorf("mojeek timeout = %v, want 9s", s.Mojeek.HTTPTimeout)
+	}
+	if s.Mojeek.ResultsPerPage != 5 || s.Mojeek.MaxPages != 4 {
+		t.Errorf("mojeek results/pages = %d/%d, want 5/4", s.Mojeek.ResultsPerPage, s.Mojeek.MaxPages)
+	}
+}
+
+// TestSearchSettingsLeaveAnUnsetRestrictionUnset keeps "the operator said
+// nothing" distinguishable from "the operator said no". The config setting
+// defaults to true, so resolving it to false here would invert the documented
+// behaviour of a paid backend.
+func TestSearchSettingsLeaveAnUnsetRestrictionUnset(t *testing.T) {
+	w := New(Config{Topic: "Miami Dolphins", AutoDiscover: true, SearchMojeekAPIKey: "mj_test"})
+	if got := w.searchSettings().Mojeek.RestrictLanguage; got != nil {
+		t.Errorf("restrict = %v, want nil", *got)
+	}
+}
+
+// TestSearchSettingsPaidTimeoutsReadTheirOwnNames pins that each backend has
+// its own timeout variable. Sharing one would couple a hosted vendor's latency
+// to the operator's own deployment.
+func TestSearchSettingsPaidTimeoutsReadTheirOwnNames(t *testing.T) {
+	t.Setenv("BRAVE_SEARCH_TIMEOUT", "11")
+	t.Setenv("MOJEEK_TIMEOUT", "13")
+
+	w := New(Config{Topic: "Miami Dolphins", AutoDiscover: true})
+	s := w.searchSettings()
+	if s.Brave.HTTPTimeout != 11*time.Second {
+		t.Errorf("brave timeout = %v, want 11s", s.Brave.HTTPTimeout)
+	}
+	if s.Mojeek.HTTPTimeout != 13*time.Second {
+		t.Errorf("mojeek timeout = %v, want 13s", s.Mojeek.HTTPTimeout)
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }

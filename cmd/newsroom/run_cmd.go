@@ -142,7 +142,7 @@ func init() {
 	f.StringVar(&rf.llmAPIKey, "llm-api-key", "", "LLM API key (default: OMLX_API_KEY env or llm.api_key)")
 	f.Float64Var(&rf.llmTimeout, "llm-timeout", 120, "LLM request timeout in seconds (default: llm.timeout)")
 
-	f.StringVar(&rf.searchProvider, "search-provider", "", "search backend: searxng or scrapping-service (default: SEARCH_PROVIDER env or search.provider)")
+	f.StringVar(&rf.searchProvider, "search-provider", "", "search backend: searxng, scrapping-service, brave or mojeek (default: SEARCH_PROVIDER env or search.provider)")
 	f.StringVar(&rf.searchProviders, "search-providers", "", "ordered fallback chain, tried in order until one answers (default: SEARCH_PROVIDERS env or search.providers)")
 	f.StringVar(&rf.searchBaseURL, "search-base-url", "", "search backend base URL; applies to the selected provider (default: SEARXNG_BASE_URL env or search.base_url)")
 	f.StringVar(&rf.searchLanguage, "search-language", "", "search language (default: search.language, or --language)")

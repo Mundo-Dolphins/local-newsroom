@@ -541,3 +541,280 @@ func TestSearchChainRecordsInRunSnapshot(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "3", try)
 }
+
+// ---------------------------------------------------------------------------
+// Paid backends (issue #191)
+// ---------------------------------------------------------------------------
+
+// paidFile selects Brave and configures both paid backends.
+const paidFile = `
+schema_version: 1
+search:
+  provider: brave
+  brave:
+    api_key:
+      env: BRAVE_SEARCH_API_KEY
+    country: GB
+    safe_search: strict
+    results_per_page: 15
+    max_pages: 2
+  mojeek:
+    api_key:
+      env: MOJEEK_API_KEY
+    language: es
+    restrict_language: false
+    safe_search: true
+    results_per_page: 40
+    max_pages: 3
+`
+
+func TestBraveSectionResolution(t *testing.T) {
+	f, err := LoadBytes([]byte(paidFile), "test")
+	require.NoError(t, err)
+	cfg := New(f, "test")
+	cfg.Env = fakeEnv(map[string]string{
+		"BRAVE_SEARCH_API_KEY": "bsk_live_secret",
+	})
+
+	tests := []struct {
+		name   string
+		key    string
+		want   string
+		source string
+	}{
+		{"country", SettingSearchBraveCountry, "GB", "config"},
+		{"safe_search", SettingSearchBraveSafe, "strict", "config"},
+		{"results_per_page", SettingSearchBraveResults, "15", "config"},
+		{"max_pages", SettingSearchBraveMaxPages, "2", "config"},
+		{"api_key", SettingSearchBraveAPIKey, "bsk_live_secret", "env:BRAVE_SEARCH_API_KEY"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, source, err := cfg.Resolve(tt.key, Override{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.source, source)
+		})
+	}
+
+	// The subscription token is a secret like every other credential: it must
+	// not reach a report, an effective table or a run snapshot.
+	assert.NotContains(t, cfg.TextReport(nil), "bsk_live_secret")
+	for _, e := range cfg.Effective(nil) {
+		if e.Key == SettingSearchBraveAPIKey {
+			assert.Equal(t, run.RedactedPlaceholder, e.Value)
+		}
+	}
+	snap, err := cfg.Snapshot(nil)
+	require.NoError(t, err)
+	for _, v := range snap.Values {
+		assert.NotContains(t, v, "bsk_live_secret")
+	}
+}
+
+func TestMojeekSectionResolution(t *testing.T) {
+	f, err := LoadBytes([]byte(paidFile), "test")
+	require.NoError(t, err)
+	cfg := New(f, "test")
+	cfg.Env = fakeEnv(map[string]string{"MOJEEK_API_KEY": "mj_secret"})
+
+	tests := []struct {
+		name string
+		key  string
+		want string
+	}{
+		{"language", SettingSearchMojeekLanguage, "es"},
+		{"restrict_language", SettingSearchMojeekRestrictLanguage, "false"},
+		{"safe_search", SettingSearchMojeekSafe, "true"},
+		{"results_per_page", SettingSearchMojeekResults, "40"},
+		{"max_pages", SettingSearchMojeekMaxPages, "3"},
+		{"api_key", SettingSearchMojeekAPIKey, "mj_secret"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _, err := cfg.Resolve(tt.key, Override{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	assert.NotContains(t, cfg.TextReport(nil), "mj_secret")
+	for _, e := range cfg.Effective(nil) {
+		if e.Key == SettingSearchMojeekAPIKey {
+			assert.Equal(t, run.RedactedPlaceholder, e.Value)
+		}
+	}
+}
+
+func TestPaidProviderEnvOverrides(t *testing.T) {
+	cfg := New(nil, "test")
+	cfg.Env = fakeEnv(map[string]string{
+		"BRAVE_SEARCH_API_KEY":          "bsk_live_env",
+		"BRAVE_SEARCH_BASE_URL":         "https://brave.example.test",
+		"BRAVE_SEARCH_COUNTRY":          "FR",
+		"BRAVE_SEARCH_SAFE_SEARCH":      "off",
+		"BRAVE_SEARCH_RESULTS_PER_PAGE": "10",
+		"BRAVE_SEARCH_MAX_PAGES":        "4",
+		"BRAVE_SEARCH_TIMEOUT":          "12",
+		"MOJEEK_API_KEY":                "mj_env",
+		"MOJEEK_BASE_URL":               "https://mojeek.example.test",
+		"MOJEEK_SEARCH_LANGUAGE":        "de",
+		"MOJEEK_RESTRICT_LANGUAGE":      "false",
+		"MOJEEK_SAFE_SEARCH":            "true",
+		"MOJEEK_RESULTS_PER_PAGE":       "20",
+		"MOJEEK_MAX_PAGES":              "1",
+		"MOJEEK_TIMEOUT":                "9",
+	})
+
+	tests := []struct {
+		key  string
+		want string
+	}{
+		{SettingSearchBraveAPIKey, "bsk_live_env"},
+		{SettingSearchBraveURL, "https://brave.example.test"},
+		{SettingSearchBraveCountry, "FR"},
+		{SettingSearchBraveSafe, "off"},
+		{SettingSearchBraveResults, "10"},
+		{SettingSearchBraveMaxPages, "4"},
+		{SettingSearchBraveTimeout, "12"},
+		{SettingSearchMojeekAPIKey, "mj_env"},
+		{SettingSearchMojeekURL, "https://mojeek.example.test"},
+		{SettingSearchMojeekLanguage, "de"},
+		{SettingSearchMojeekRestrictLanguage, "false"},
+		{SettingSearchMojeekSafe, "true"},
+		{SettingSearchMojeekResults, "20"},
+		{SettingSearchMojeekMaxPages, "1"},
+		{SettingSearchMojeekTimeout, "9"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			got, source, err := cfg.Resolve(tt.key, Override{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, "env:"+envNameOf(t, tt.key), source)
+		})
+	}
+}
+
+func TestPaidProviderDefaults(t *testing.T) {
+	cfg := New(nil, "test")
+	cfg.Env = fakeEnv(nil)
+
+	// Both backends have a published host, so no base URL default is needed;
+	// what does need a default is the timeout and the paging bounds, because
+	// an unset page count would otherwise mean "fetch everything".
+	defaults := map[string]string{
+		SettingSearchBraveTimeout:   "30",
+		SettingSearchBraveResults:   "20",
+		SettingSearchBraveMaxPages:  "5",
+		SettingSearchMojeekTimeout:  "30",
+		SettingSearchMojeekResults:  "10",
+		SettingSearchMojeekMaxPages: "5",
+		// Mojeek's language is restricted rather than boosted unless the
+		// operator says otherwise, so the default is on.
+		SettingSearchMojeekRestrictLanguage: "true",
+	}
+	for key, want := range defaults {
+		t.Run(key, func(t *testing.T) {
+			got, source, err := cfg.Resolve(key, Override{})
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			assert.Equal(t, "default", source)
+		})
+	}
+
+	// Neither paid backend is configured until an operator supplies a
+	// credential: a hosted backend has a host whether or not it has an account.
+	// The credential has no default at all, which is why it resolves to "unset"
+	// rather than to an empty default.
+	for _, key := range []string{SettingSearchBraveAPIKey, SettingSearchMojeekAPIKey} {
+		got, source, err := cfg.Resolve(key, Override{})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, "unset", source)
+	}
+}
+
+func TestPaidProviderBoundsAreValidated(t *testing.T) {
+	cfg := New(nil, "test")
+	cfg.Env = fakeEnv(nil)
+
+	// Brave rejects count above 20 and Mojeek's lowest plan serves 10; a value
+	// outside the accepted range would fail every request rather than return
+	// fewer results, so the configuration layer refuses it first.
+	_, _, err := cfg.Resolve(SettingSearchBraveResults, FromFlag("500", true))
+	require.Error(t, err)
+
+	_, _, err = cfg.Resolve(SettingSearchMojeekResults, FromFlag("0", true))
+	require.Error(t, err)
+
+	_, _, err = cfg.Resolve(SettingSearchBraveSafe, FromFlag("maximum", true))
+	require.Error(t, err)
+
+	_, _, err = cfg.Resolve(SettingSearchBraveMaxPages, FromFlag("-1", true))
+	require.Error(t, err)
+
+	// Brave serves page indices 0-9 and no further, so an 11th page would be
+	// refused rather than served. Refusing it here means the operator learns
+	// that at `config validate` rather than part-way through a search that has
+	// already spent money on its earlier pages.
+	_, _, err = cfg.Resolve(SettingSearchBraveMaxPages, FromFlag("11", true))
+	require.Error(t, err)
+
+	_, _, err = cfg.Resolve(SettingSearchBraveMaxPages, FromFlag("10", true))
+	require.NoError(t, err)
+}
+
+func TestPaidProviderSettingsAppearInReports(t *testing.T) {
+	cfg := New(nil, "test")
+	cfg.Env = fakeEnv(nil)
+
+	names := make(map[string]bool, len(cfg.Names()))
+	for _, n := range cfg.Names() {
+		names[n] = true
+	}
+	report := cfg.TextReport(nil)
+
+	for _, key := range []string{
+		SettingSearchBraveAPIKey,
+		SettingSearchBraveURL,
+		SettingSearchBraveTimeout,
+		SettingSearchBraveCountry,
+		SettingSearchBraveSafe,
+		SettingSearchBraveResults,
+		SettingSearchBraveMaxPages,
+		SettingSearchMojeekAPIKey,
+		SettingSearchMojeekURL,
+		SettingSearchMojeekTimeout,
+		SettingSearchMojeekLanguage,
+		SettingSearchMojeekRestrictLanguage,
+		SettingSearchMojeekSafe,
+		SettingSearchMojeekResults,
+		SettingSearchMojeekMaxPages,
+	} {
+		assert.True(t, names[key], "%s must be a known setting", key)
+		assert.Contains(t, report, key)
+	}
+}
+
+func TestPaidProvidersAreSelectable(t *testing.T) {
+	// #191 adds two names to the configuration vocabulary; a name the table
+	// does not know would be rejected at validation time.
+	f, err := LoadBytes([]byte(`
+schema_version: 1
+search:
+  provider: mojeek
+  providers: [searxng, mojeek]
+`), "test")
+	require.NoError(t, err)
+
+	cfg := New(f, "test")
+	cfg.Env = fakeEnv(nil)
+	got, _, err := cfg.Resolve(SettingSearchProvider, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, search.ProviderMojeek, got)
+
+	chain, _, err := cfg.Resolve(SettingSearchProviders, Override{})
+	require.NoError(t, err)
+	assert.Equal(t, "searxng,mojeek", chain)
+}

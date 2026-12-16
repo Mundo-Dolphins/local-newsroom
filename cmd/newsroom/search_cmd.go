@@ -100,7 +100,7 @@ var flSearchCheck searchCheckFlags
 func init() {
 	f := searchCheckCmd.Flags()
 	f.StringVar(&flSearchCheck.provider, "provider", "",
-		"check only this provider (searxng, scrapping-service); default: every configured provider")
+		"check only this provider (searxng, scrapping-service, brave, mojeek); default: every configured provider")
 	f.StringVar(&flSearchCheck.query, "query", searchcheck.DefaultQuery,
 		"test query used by the check")
 	f.StringVar(&flSearchCheck.workspaceRoot, "workspace-root", ".newsroom",
@@ -153,6 +153,34 @@ func doSearchCheck(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	braveAPIKey, _, err := appConfig.GetString(config.SettingSearchBraveAPIKey, config.Override{})
+	if err != nil {
+		return err
+	}
+	braveURL, _, err := appConfig.GetString(config.SettingSearchBraveURL, config.Override{})
+	if err != nil {
+		return err
+	}
+	braveTimeout, _, err := appConfig.GetFloat(config.SettingSearchBraveTimeout, config.Override{})
+	if err != nil {
+		return err
+	}
+	mojeekAPIKey, _, err := appConfig.GetString(config.SettingSearchMojeekAPIKey, config.Override{})
+	if err != nil {
+		return err
+	}
+	mojeekURL, _, err := appConfig.GetString(config.SettingSearchMojeekURL, config.Override{})
+	if err != nil {
+		return err
+	}
+	mojeekTimeout, _, err := appConfig.GetFloat(config.SettingSearchMojeekTimeout, config.Override{})
+	if err != nil {
+		return err
+	}
+	mojeekLanguage, _, err := appConfig.GetString(config.SettingSearchMojeekLanguage, config.Override{})
+	if err != nil {
+		return err
+	}
 
 	// The backend selection mirrors what a run would use: one provider, or
 	// the ordered chain when several are configured. --provider narrows the
@@ -173,6 +201,21 @@ func doSearchCheck(cmd *cobra.Command, _ []string) error {
 			APIHeader:   ssHeader,
 			HTTPTimeout: time.Duration(ssTimeout * float64(time.Second)),
 		},
+		// The hosted backends carry their credential here. A check with no key
+		// fails to build that backend, which is the honest report: the operator
+		// asked about a backend they have not configured, and "not configured"
+		// is more useful than a 401 from a vendor.
+		Brave: factory.BraveSettings{
+			APIKey:      braveAPIKey,
+			BaseURL:     braveURL,
+			HTTPTimeout: time.Duration(braveTimeout * float64(time.Second)),
+		},
+		Mojeek: factory.MojeekSettings{
+			APIKey:      mojeekAPIKey,
+			BaseURL:     mojeekURL,
+			Language:    mojeekLanguage,
+			HTTPTimeout: time.Duration(mojeekTimeout * float64(time.Second)),
+		},
 	}
 
 	wanted := strings.TrimSpace(flSearchCheck.provider)
@@ -190,8 +233,11 @@ func doSearchCheck(cmd *cobra.Command, _ []string) error {
 			}
 		}
 		if !known {
-			return exitf(2, "unknown --provider %q: use one of %s",
-				wanted, strings.Join(search.ProviderNames(), ", "))
+			// The vocabulary is split into free and billable rather than listed
+			// flat: an operator who does not know brave bills per request should
+			// not have to look that up from a typo.
+			return exitf(2, "unknown --provider %q: use one of %s (free, self-hosted) or %s (paid, bills per request)",
+				wanted, strings.Join(freeProviders(), ", "), strings.Join(search.PaidProviders(), ", "))
 		}
 		chain = []string{wanted}
 	}
@@ -253,9 +299,30 @@ func endpointFor(settings factory.Settings, name string) string {
 	switch name {
 	case search.ProviderScrappingService:
 		return settings.ScrappingService.BaseURL
+	case search.ProviderBrave:
+		// Empty means the adapter's own published host, which is the normal
+		// case: an operator selecting Brave does not configure an endpoint.
+		return settings.Brave.BaseURL
+	case search.ProviderMojeek:
+		return settings.Mojeek.BaseURL
 	default:
 		return settings.SearxNG.BaseURL
 	}
+}
+
+// freeProviders lists the known backends that do not bill per request.
+//
+// It is the complement of search.PaidProviders() rather than a second list,
+// so a provider added to the contract lands in exactly one of the two groups
+// without this file having to know which.
+func freeProviders() []string {
+	var free []string
+	for _, name := range search.ProviderNames() {
+		if !search.IsPaid(name) {
+			free = append(free, name)
+		}
+	}
+	return free
 }
 
 // searchCheckStore opens the workspace that records the last check.

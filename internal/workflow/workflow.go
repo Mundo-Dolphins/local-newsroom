@@ -145,6 +145,56 @@ type Config struct {
 	// SearchScrappingAPIHeader is the header carrying SearchScrappingAPIKey.
 	SearchScrappingAPIHeader string
 
+	// SearchBraveAPIKey is the resolved Brave subscription token. Only read
+	// when SearchProvider selects that backend (v0.10, issue #191).
+	SearchBraveAPIKey string
+	// SearchBraveURL overrides Brave's published host.
+	// Can also be set via BRAVE_SEARCH_BASE_URL.
+	SearchBraveURL string
+	// SearchBraveCountry targets results at a country.
+	// Can also be set via BRAVE_SEARCH_COUNTRY.
+	SearchBraveCountry string
+	// SearchBraveSafe is the adult-content filter ("off", "moderate",
+	// "strict"). Empty uses Brave's own default.
+	// Can also be set via BRAVE_SEARCH_SAFE_SEARCH.
+	SearchBraveSafe string
+	// SearchBraveTimeout is the Brave request timeout in seconds (0 uses the
+	// factory default).
+	SearchBraveTimeout float64
+	// SearchBraveResults is results per billable request (0 uses the
+	// adapter's default).
+	SearchBraveResults int
+	// SearchBraveMaxPages caps the billable requests one search may make (0
+	// uses the adapter's default). This is the setting that bounds spend, so
+	// it resolves like every other cost setting rather than being dropped.
+	SearchBraveMaxPages int
+
+	// SearchMojeekAPIKey is the resolved Mojeek API key. Only read when
+	// SearchProvider selects that backend (v0.10, issue #191).
+	SearchMojeekAPIKey string
+	// SearchMojeekURL overrides Mojeek's published host.
+	// Can also be set via MOJEEK_BASE_URL.
+	SearchMojeekURL string
+	// SearchMojeekLanguage restricts results to an ISO 639-1 language.
+	// Can also be set via MOJEEK_SEARCH_LANGUAGE.
+	SearchMojeekLanguage string
+	// SearchMojeekRestrictLanguage restricts results to the language instead
+	// of merely favouring it. Nil leaves the adapter's default in place, which
+	// is what keeps "unset" distinguishable from "off".
+	SearchMojeekRestrictLanguage *bool
+	// SearchMojeekSafe filters adult content.
+	// Can also be set via MOJEEK_SAFE_SEARCH.
+	SearchMojeekSafe bool
+	// SearchMojeekTimeout is the Mojeek request timeout in seconds (0 uses the
+	// factory default).
+	SearchMojeekTimeout float64
+	// SearchMojeekResults is results per billable request (0 uses the
+	// adapter's default).
+	SearchMojeekResults int
+	// SearchMojeekMaxPages caps the billable requests one search may make (0
+	// uses the adapter's default).
+	SearchMojeekMaxPages int
+
 	// ArchiveConfig enables optional archive retrieval to supplement
 	// live web sources with historical archive chunks.
 	// When enabled, the workflow will query the archive for relevant
@@ -652,14 +702,41 @@ func (w *Workflow) searchSettings() factory.Settings {
 		scrappingHeader = os.Getenv("SCRAPPING_SERVICE_API_HEADER")
 	}
 
-	timeout := w.config.SearchScrappingTimeout
-	if timeout <= 0 {
-		if raw := os.Getenv("SCRAPPING_SERVICE_TIMEOUT"); raw != "" {
-			if secs, err := strconv.ParseFloat(raw, 64); err == nil {
-				timeout = secs
+	// The hosted backends (v0.10, issue #191) read their own environment
+	// names rather than the SearXNG ones: a hosted API has no operator-hosted
+	// endpoint to override, so what remains to fall back on is the credential
+	// and its tuning.
+	braveURL := w.config.SearchBraveURL
+	if braveURL == "" {
+		braveURL = os.Getenv("BRAVE_SEARCH_BASE_URL")
+	}
+	braveCountry := w.config.SearchBraveCountry
+	if braveCountry == "" {
+		braveCountry = os.Getenv("BRAVE_SEARCH_COUNTRY")
+	}
+	braveSafe := w.config.SearchBraveSafe
+	if braveSafe == "" {
+		braveSafe = os.Getenv("BRAVE_SEARCH_SAFE_SEARCH")
+	}
+
+	mojeekURL := w.config.SearchMojeekURL
+	if mojeekURL == "" {
+		mojeekURL = os.Getenv("MOJEEK_BASE_URL")
+	}
+	mojeekLanguage := w.config.SearchMojeekLanguage
+	if mojeekLanguage == "" {
+		mojeekLanguage = os.Getenv("MOJEEK_SEARCH_LANGUAGE")
+	}
+	mojeekSafe := w.config.SearchMojeekSafe
+	if !mojeekSafe {
+		if raw := os.Getenv("MOJEEK_SAFE_SEARCH"); raw != "" {
+			if on, err := strconv.ParseBool(raw); err == nil {
+				mojeekSafe = on
 			}
 		}
 	}
+
+	timeout := searchTimeout(w.config.SearchScrappingTimeout, "SCRAPPING_SERVICE_TIMEOUT")
 
 	return factory.Settings{
 		Provider:          provider,
@@ -678,9 +755,43 @@ func (w *Workflow) searchSettings() factory.Settings {
 			BaseURL:     scrappingURL,
 			APIKey:      w.config.SearchScrappingAPIKey,
 			APIHeader:   scrappingHeader,
-			HTTPTimeout: time.Duration(timeout * float64(time.Second)),
+			HTTPTimeout: timeout,
+		},
+		Brave: factory.BraveSettings{
+			APIKey:         w.config.SearchBraveAPIKey,
+			BaseURL:        braveURL,
+			Country:        braveCountry,
+			SafeSearch:     braveSafe,
+			HTTPTimeout:    searchTimeout(w.config.SearchBraveTimeout, "BRAVE_SEARCH_TIMEOUT"),
+			ResultsPerPage: w.config.SearchBraveResults,
+			MaxPages:       w.config.SearchBraveMaxPages,
+		},
+		Mojeek: factory.MojeekSettings{
+			APIKey:           w.config.SearchMojeekAPIKey,
+			BaseURL:          mojeekURL,
+			Language:         mojeekLanguage,
+			RestrictLanguage: w.config.SearchMojeekRestrictLanguage,
+			SafeSearch:       mojeekSafe,
+			HTTPTimeout:      searchTimeout(w.config.SearchMojeekTimeout, "MOJEEK_TIMEOUT"),
+			ResultsPerPage:   w.config.SearchMojeekResults,
+			MaxPages:         w.config.SearchMojeekMaxPages,
 		},
 	}
+}
+
+// searchTimeout resolves one backend's request timeout from the config value,
+// falling back to its environment variable. Every backend has its own name
+// because a hosted API's timeout is a property of that vendor's latency, not of
+// the operator's deployment.
+func searchTimeout(seconds float64, envName string) time.Duration {
+	if seconds <= 0 {
+		if raw := os.Getenv(envName); raw != "" {
+			if secs, err := strconv.ParseFloat(raw, 64); err == nil {
+				seconds = secs
+			}
+		}
+	}
+	return time.Duration(seconds * float64(time.Second))
 }
 
 // settingsHint names the settings that would make the selected backend
@@ -695,6 +806,12 @@ func settingsHint(s factory.Settings) string {
 	}
 	if s.EffectiveProvider() == search.ProviderScrappingService {
 		return "Set SCRAPPING_SERVICE_BASE_URL (or search.scrapping_service.base_url)."
+	}
+	if s.EffectiveProvider() == search.ProviderBrave {
+		return "Set BRAVE_SEARCH_API_KEY (or search.brave.api_key)."
+	}
+	if s.EffectiveProvider() == search.ProviderMojeek {
+		return "Set MOJEEK_API_KEY (or search.mojeek.api_key)."
 	}
 	return "Set SEARXNG_BASE_URL or use --search-base-url."
 }

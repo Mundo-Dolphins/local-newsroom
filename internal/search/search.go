@@ -311,9 +311,47 @@ const (
 	// ProviderScrappingService selects the scrapping-service search API,
 	// which routes to SearXNG, Camofox and other backends behind it.
 	ProviderScrappingService = "scrapping-service"
+
+	// ProviderBrave selects the Brave Search API, a hosted first-party web
+	// index. Unlike the two above it is a paid service, so it is never part of
+	// a default chain: an operator has to ask for it by name.
+	ProviderBrave = "brave"
+
+	// ProviderMojeek selects the Mojeek Search API, a hosted independent web
+	// index. Paid, and never part of a default chain, for the same reason.
+	ProviderMojeek = "mojeek"
 )
 
 // ProviderNames lists every known provider name in display order.
+//
+// The order is the order an operator sees in help text and diagnostics; the
+// free, self-hosted backends come first because they are the ones a default
+// configuration can use without spending money.
 func ProviderNames() []string {
-	return []string{ProviderSearxNG, ProviderScrappingService}
+	return []string{
+		ProviderSearxNG,
+		ProviderScrappingService,
+		ProviderBrave,
+		ProviderMojeek,
+	}
+}
+
+// PaidProviders lists the providers that bill per request.
+//
+// The distinction is not cosmetic: a paid backend must never join a chain by
+// default, because a fallback that fires without the operator asking would
+// spend their money on their behalf. Callers that build or suggest a default
+// chain consult this rather than hard-coding names.
+func PaidProviders() []string {
+	return []string{ProviderBrave, ProviderMojeek}
+}
+
+// IsPaid reports whether name bills per request.
+func IsPaid(name string) bool {
+	for _, paid := range PaidProviders() {
+		if paid == name {
+			return true
+		}
+	}
+	return false
 }
