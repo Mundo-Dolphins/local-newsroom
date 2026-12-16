@@ -407,26 +407,37 @@ func containsFold(list []string, value string) bool {
 // providerInfo flattens the service metadata into the diagnostic map the
 // search contract exposes. Lists are joined with ", " because the contract
 // carries map[string]string.
+// providerInfo lifts the service's metadata onto the contract's diagnostic
+// map.
+//
+// The keys are the contract's vocabulary (search.InfoProvider and friends),
+// not the service's wire field names. The translation is the adapter's job:
+// a consumer reading a run record asks "which backend answered?" in one
+// vocabulary, and a key written here under the service's own name would be a
+// provenance record that silently stops being read.
 func (p *Provider) providerInfo(meta searchMetadata) map[string]string {
 	info := map[string]string{}
 	if meta.Provider != "" {
-		info["provider"] = meta.Provider
+		info[search.InfoProvider] = meta.Provider
 	}
 	if len(meta.ProvidersAttempted) > 0 {
-		info["providers_attempted"] = strings.Join(meta.ProvidersAttempted, ", ")
+		info[search.InfoAttempted] = strings.Join(meta.ProvidersAttempted, search.ListSeparator)
 	}
 	if meta.FallbackOccurred {
-		info["fallback_occurred"] = "true"
+		info[search.InfoFallback] = "true"
 	}
-	info["from_cache"] = strconv.FormatBool(meta.FromCache)
-	info["stale"] = strconv.FormatBool(meta.Stale)
+	info[search.InfoFromCache] = strconv.FormatBool(meta.FromCache)
+	info[search.InfoStale] = strconv.FormatBool(meta.Stale)
 	if len(meta.Warnings) > 0 {
-		info["warnings"] = strings.Join(meta.Warnings, "; ")
+		info[search.InfoWarnings] = strings.Join(meta.Warnings, search.WarningSeparator)
 	}
+	// Degraded capabilities are the service's own account of what it could not
+	// honour. They are diagnostics rather than provenance, so they keep the
+	// service's name.
 	if len(meta.DegradedCapabilities) > 0 {
-		info["degraded_capabilities"] = strings.Join(meta.DegradedCapabilities, ", ")
+		info["degraded_capabilities"] = strings.Join(meta.DegradedCapabilities, search.ListSeparator)
 	}
-	info["elapsed_ms"] = strconv.Itoa(meta.ElapsedMS)
+	info[search.InfoElapsedMS] = strconv.Itoa(meta.ElapsedMS)
 	if !meta.CachedAt.IsZero() {
 		info["cached_at"] = meta.CachedAt.UTC().Format(time.RFC3339)
 	}
