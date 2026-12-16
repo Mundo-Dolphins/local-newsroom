@@ -219,6 +219,20 @@ configured backend can serve a search at all. The last check is written to
 `<workspace root>/state/search-check.json` beside the run artifacts, so a
 dashboard can show the environment's state without probing it.
 
+**Checking a hosted backend costs money.** The check runs a real query, so
+`brave` and `mojeek` each bill one request per backend they check. The command
+says so on stderr before it spends anything:
+
+```console
+$ newsroom search check --provider brave
+newsroom search check: brave bills per request; this check spends one request per backend
+...
+```
+
+It goes to stderr so a `--json` report on stdout stays parseable, and a free
+backend is never warned about — a warning that appears on every run is a
+warning people learn to skip.
+
 Neither `brave` nor `mojeek` produces a self-report section: the text report
 prints no `health`/`ready` lines, and the JSON result omits `diagnostics`
 altogether. That is deliberate. Neither service publishes a health or
