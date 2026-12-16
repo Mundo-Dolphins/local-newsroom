@@ -21,6 +21,9 @@
 // registered — or whose settings are incomplete — yields a typed error the
 // caller can surface as a configuration problem rather than a crash.
 //
+// Registered: SearXNG (internal/search/searxng) and scrapping-service
+// (internal/search/scrappingservice).
+//
 // # Usage
 //
 //	provider, err := factory.Build(factory.Settings{
@@ -32,9 +35,11 @@ package factory
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/scrappingservice"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/searxng"
 )
 
@@ -159,7 +164,8 @@ type builder func(Settings) (search.Provider, error)
 // a backend here is the only step needed to make it selectable; adapters
 // never learn about each other.
 var builders = map[string]builder{
-	search.ProviderSearxNG: buildSearxNG,
+	search.ProviderSearxNG:          buildSearxNG,
+	search.ProviderScrappingService: buildScrappingService,
 }
 
 // buildSearxNG constructs the SearXNG adapter.
@@ -180,6 +186,41 @@ func buildSearxNG(s Settings) (search.Provider, error) {
 		return nil, fmt.Errorf("%w: searxng: %w", ErrInvalidConfig, err)
 	}
 	return provider, nil
+}
+
+// buildScrappingService constructs the scrapping-service adapter.
+func buildScrappingService(s Settings) (search.Provider, error) {
+	cfg := &scrappingservice.Config{
+		BaseURL:         s.ScrappingService.BaseURL,
+		HTTPTimeout:     s.ScrappingService.HTTPTimeout,
+		MaxResponseSize: s.ScrappingService.MaxResponseSize,
+		APIKey:          s.ScrappingService.APIKey,
+		APIHeader:       s.ScrappingService.APIHeader,
+		// The service authenticates with an HTTP bearer token; a custom
+		// header set by the operator is sent raw, since a scheme prefixed to
+		// an arbitrary header is rarely what that deployment expects.
+		AuthScheme: authSchemeFor(s.ScrappingService.APIHeader),
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: scrapping-service: %w", ErrInvalidConfig, err)
+	}
+	provider, err := scrappingservice.NewProvider(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: scrapping-service: %w", ErrInvalidConfig, err)
+	}
+	return provider, nil
+}
+
+// authSchemeFor picks the credential scheme for a header name. The default
+// Authorization header carries a bearer token; any other header receives the
+// key verbatim.
+func authSchemeFor(header string) *string {
+	if header == "" || strings.EqualFold(header, scrappingservice.DefaultAPIHeader) {
+		scheme := scrappingservice.DefaultAuthScheme
+		return &scheme
+	}
+	empty := ""
+	return &empty
 }
 
 // Build constructs the search.Provider selected by s.
