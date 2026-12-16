@@ -243,6 +243,21 @@ func doSearchCheck(cmd *cobra.Command, _ []string) error {
 	}
 
 	backends := make([]searchcheck.Backend, 0, len(chain))
+	// A check runs a real query, and a billable backend charges for it. Say so
+	// before spending rather than after: the operator asked to diagnose an
+	// environment, not to buy a request, and a surprise on the invoice is the
+	// kind of thing that makes people stop using the diagnostic.
+	var billable []string
+	for _, name := range chain {
+		if search.IsPaid(name) {
+			billable = append(billable, name)
+		}
+	}
+	if len(billable) > 0 {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+			"newsroom search check: %s bills per request; this check spends one request per backend\n",
+			strings.Join(billable, ", "))
+	}
 	for _, name := range chain {
 		backend := searchcheck.Backend{Name: name, Endpoint: endpointFor(settings, name)}
 		built, err := factory.BuildSingle(settings, name)

@@ -411,3 +411,83 @@ func TestSearchCheckNamesARefusedPaidCredential(t *testing.T) {
 		t.Errorf("output should point at the credential:\n%s", out)
 	}
 }
+
+// TestSearchCheckWarnsBeforeSpendingMoney pins that checking a billable
+// backend says so *before* it charges for the check.
+//
+// The check runs a real query, and a hosted backend bills every query. An
+// operator diagnosing an environment is not asking to buy a request, and a
+// warning that arrives after the invoice is not a warning. It goes to stderr
+// so it cannot contaminate a --json report on stdout.
+func TestSearchCheckWarnsBeforeSpendingMoney(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"search","web":{"results":[]}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := writeSearchConfig(t, `search:
+  provider: brave
+  brave:
+    api_key:
+      env: NEWSROOM_TEST_BRAVE_KEY
+    base_url: `+srv.URL+`
+`)
+	t.Setenv("NEWSROOM_TEST_BRAVE_KEY", "bsk_live_warn-test")
+
+	var errBuf bytes.Buffer
+	oldErr := rootCmd.ErrOrStderr()
+	rootCmd.SetErr(&errBuf)
+	t.Cleanup(func() { rootCmd.SetErr(oldErr) })
+
+	out, code, err := runSearchCheck(t,
+		"search", "check", "--provider", search.ProviderBrave,
+		"--config", cfg, "--workspace-root", t.TempDir())
+	if code != 0 || err != nil {
+		t.Fatalf("code = %d, err = %v\n%s", code, err, out)
+	}
+
+	warn := errBuf.String()
+	if !strings.Contains(warn, search.ProviderBrave) {
+		t.Errorf("stderr = %q, want it to name the backend that bills", warn)
+	}
+	if !strings.Contains(warn, "bills per request") {
+		t.Errorf("stderr = %q, want it to say the backend bills", warn)
+	}
+	// The report itself stays clean: a --json consumer parses stdout, and a
+	// warning mixed into it breaks the parse.
+	if strings.Contains(out, "bills per request") {
+		t.Errorf("the report on stdout carries the warning:\n%s", out)
+	}
+	// And the credential is still nowhere in either stream.
+	if strings.Contains(warn+out, "warn-test") {
+		t.Errorf("the warning leaked the credential:\nstderr=%q\nstdout=%s", warn, out)
+	}
+}
+
+// TestSearchCheckStaysQuietForAFreeBackend is the other half: warning about
+// cost on every check would teach the operator to ignore the warning, so it
+// appears only when something is actually billable.
+func TestSearchCheckStaysQuietForAFreeBackend(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := writeSearchConfig(t, "search:\n  provider: searxng\n  base_url: "+srv.URL+"\n")
+
+	var errBuf bytes.Buffer
+	oldErr := rootCmd.ErrOrStderr()
+	rootCmd.SetErr(&errBuf)
+	t.Cleanup(func() { rootCmd.SetErr(oldErr) })
+
+	if _, code, err := runSearchCheck(t,
+		"search", "check", "--provider", search.ProviderSearxNG,
+		"--config", cfg, "--workspace-root", t.TempDir()); code != 0 || err != nil {
+		t.Fatalf("code = %d, err = %v", code, err)
+	}
+	if strings.Contains(errBuf.String(), "bills per request") {
+		t.Errorf("a free backend was warned about billing: %q", errBuf.String())
+	}
+}
