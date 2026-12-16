@@ -265,3 +265,64 @@ func TestRunArtifactUnknownRunIsNotFound(t *testing.T) {
 		t.Error("RunArtifact of an unknown run: want an error")
 	}
 }
+
+// TestRunArtifactsAttachTheReviewBundleOfAFinishedRun pins the window between
+// the pipeline persisting a run's terminal status and the session attaching
+// review.md (App.attachReviewBundle runs after the work returns). A client
+// that observes "succeeded" must never see the review kind missing from the
+// artifact view — App.Review heals the same way, so the two views must agree.
+func TestRunArtifactsAttachTheReviewBundleOfAFinishedRun(t *testing.T) {
+	a, id := artifactFixture(t)
+	dir, err := a.Store().RunDir(id)
+	if err != nil {
+		t.Fatalf("RunDir: %v", err)
+	}
+	// Recreate the window: the bundle the fixture wrote is gone, and the run
+	// finishes without the session ever attaching it.
+	if err := os.Remove(filepath.Join(dir, run.ReviewFileName)); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := a.Store().LoadManifest(id)
+	if err != nil {
+		t.Fatalf("LoadManifest: %v", err)
+	}
+	// Walk the planned stages with a clock after the manifest's own (the
+	// fixture stamps StartedAt with time.Now, not the review fixture's fixed
+	// clock): skip every stage but render, then succeed the run — the
+	// bookkeeping a real pipeline performs, reduced to reaching "succeeded".
+	at := time.Now().UTC()
+	for _, s := range m.Stages {
+		at = at.Add(time.Millisecond)
+		if s.Name != run.StageRender {
+			if err := m.SkipStage(s.Name, at, "not needed for this fixture"); err != nil {
+				t.Fatalf("SkipStage(%s): %v", s.Name, err)
+			}
+			continue
+		}
+		if err := m.StartStage(s.Name, at); err != nil {
+			t.Fatalf("StartStage(%s): %v", s.Name, err)
+		}
+		at = at.Add(time.Millisecond)
+		if err := m.SucceedStage(s.Name, at); err != nil {
+			t.Fatalf("SucceedStage(%s): %v", s.Name, err)
+		}
+	}
+	if err := m.Succeed(at.Add(time.Millisecond)); err != nil {
+		t.Fatalf("Succeed: %v", err)
+	}
+	if _, err := a.Store().SaveManifest(m); err != nil {
+		t.Fatalf("SaveManifest: %v", err)
+	}
+
+	review, ok := artifactInfo(all(t, a, id), "review")
+	if !ok || !review.Present || review.Size <= 0 {
+		t.Errorf("review = %+v, want the bundle attached and present", review)
+	}
+	art, err := a.RunArtifact(string(id), "review")
+	if err != nil {
+		t.Fatalf("RunArtifact review: %v", err)
+	}
+	if art.Path != run.ReviewFileName {
+		t.Errorf("review path = %q, want %q", art.Path, run.ReviewFileName)
+	}
+}
