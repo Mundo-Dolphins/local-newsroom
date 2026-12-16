@@ -305,6 +305,12 @@ func (m Model) renderNew(height int) string {
 		// (issue #186) is shown in order, because the order is the operator's
 		// intent and the first reachable backend is the one that answers.
 		searchLine = fmt.Sprintf("Search:  %s (%s)", m.info.SearchBaseURL, strings.Join(m.info.SearchProviders, " -> "))
+		// Whether the backend passed the last check (v0.10, issue #188).
+		// "Configured" and "working" are different claims, and an operator who
+		// cannot tell them apart starts a run to find out.
+		if check := searchCheckNote(m.info.SearchCheck); check != "" {
+			searchLine += " — " + check
+		}
 	}
 	b.WriteString(stDim.Render(llmLine) + "\n")
 	b.WriteString(stDim.Render(searchLine) + "\n\n")
@@ -908,6 +914,46 @@ func searchProvenanceLine(p *discovery.SearchProvenance) string {
 		line += fmt.Sprintf(" (%d stale)", p.StaleQueries)
 	}
 	return line
+}
+
+// searchCheckNote renders the last recorded search check for the environment
+// line (v0.10, issue #188).
+//
+// It says nothing when no check has been recorded: "never checked" is the
+// honest default and an empty string keeps the line as informative as it was
+// before. When a check exists, the verdict comes first and the age of the
+// evidence after it — a check from last week is not evidence about today, and
+// hiding that would be worse than showing it.
+func searchCheckNote(check *SearchCheckInfo) string {
+	if check == nil {
+		return ""
+	}
+	verdict := "last check failed"
+	if check.OK {
+		verdict = "last check passed"
+		if check.Status != "" && check.Status != "ok" {
+			verdict = "last check " + check.Status
+		}
+	}
+	if check.CheckedAt.IsZero() {
+		return verdict
+	}
+	return fmt.Sprintf("%s (%s ago)", verdict, formatSince(time.Since(check.CheckedAt)))
+}
+
+// formatSince renders an elapsed duration the way the rest of the TUI does:
+// coarse, and readable at a glance.
+func formatSince(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
 }
 
 // renderLong renders a possibly long line: truncated by default, wrapped

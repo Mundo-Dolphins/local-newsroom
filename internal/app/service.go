@@ -15,6 +15,19 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 )
 
+// SearchCheckInfo is the persisted outcome of the last search check.
+type SearchCheckInfo struct {
+	// CheckedAt is when the check ran. A check from long ago is not evidence
+	// about today, so a front end shows the age rather than hiding it.
+	CheckedAt time.Time
+	// Provider is the backend a run would use (the head of the chain).
+	Provider string
+	// Status is that backend's verdict ("ok", "degraded", "unreachable", ...).
+	Status string
+	// OK reports whether the check found at least one usable backend.
+	OK bool
+}
+
 // Service is the application capability a front end may use.
 //
 // It is the only bridge between a front end and the rest of the system: the
@@ -90,6 +103,12 @@ type Info struct {
 	// SearchProviders is the ordered fallback chain (v0.10, issue #186), in
 	// the order backends are tried. It always holds at least one name.
 	SearchProviders []string
+	// SearchCheck is the outcome of the last "newsroom search check"
+	// (v0.10, issue #188), or nil when no check has been recorded in this
+	// workspace. It is read from the workspace state, never re-derived: a
+	// front end must not reach out to a search backend to answer "did the
+	// last check pass?".
+	SearchCheck *SearchCheckInfo
 
 	// OutputFormat is the configured default output format
 	// ("article", "thread", or "hybrid"; "" when unset).

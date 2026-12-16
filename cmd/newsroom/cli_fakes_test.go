@@ -156,7 +156,8 @@ func resetAllCLIFlags(t *testing.T) {
 		archiveCmd, addCmd, searchCmd, statsCmd, configCmd, configShowCmd, configValidateCmd, helpCmd,
 		runCmd, tuiCmd, serveCmd, reviewCmd, publishCmd, recipesCmd, recipesListCmd, recipesShowCmd, recipesTestCmd, recipesRecCmd, finalCmd, analyticsCmd,
 		memoryCmd, memoryStatsCmd, memoryEntityCmd, memorySearchCmd, memoryStaleCmd,
-		memoryFeedbackCmd, memorySuggestionsCmd, memoryReviewCmd, memoryInvalidateCmd, memoryForgetCmd)
+		memoryFeedbackCmd, memorySuggestionsCmd, memoryReviewCmd, memoryInvalidateCmd, memoryForgetCmd,
+		searchProviderCmd, searchCheckCmd)
 
 	resetCommandContexts(rootCmd)
 
