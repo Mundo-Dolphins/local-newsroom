@@ -85,6 +85,9 @@ type Info struct {
 	// "searxng" or "scrapping-service". "search configured" is derived from
 	// this provider's settings, not from search.base_url alone.
 	SearchProvider string
+	// SearchProviders is the ordered fallback chain (v0.10, issue #186), in
+	// the order backends are tried. It always holds at least one name.
+	SearchProviders []string
 
 	// OutputFormat is the configured default output format
 	// ("article", "thread", or "hybrid"; "" when unset).

@@ -99,6 +99,19 @@ type Config struct {
 	// unaffected.
 	SearchProvider string
 
+	// SearchProviders is the ordered fallback chain (v0.10, issue #186): the
+	// backends tried in order until one answers. Can also be set via
+	// SEARCH_PROVIDERS. An empty value means the chain is SearchProvider
+	// alone.
+	SearchProviders []string
+
+	// SearchFallbackThreshold is how many consecutive availability failures
+	// open a backend's circuit breaker (0 uses the default).
+	SearchFallbackThreshold int
+	// SearchFallbackCoolDown is how long an open circuit stays open, in
+	// seconds (0 uses the default).
+	SearchFallbackCoolDown float64
+
 	// SearchBaseURL is the base URL for the SearXNG search instance.
 	// Required when AutoDiscover is true. Can also be set via SEARXNG_BASE_URL.
 	SearchBaseURL string
@@ -614,6 +627,13 @@ func (w *Workflow) searchSettings() factory.Settings {
 		}
 	}
 
+	providers := w.config.SearchProviders
+	if len(providers) == 0 {
+		if env := os.Getenv("SEARCH_PROVIDERS"); env != "" {
+			providers = splitList(env)
+		}
+	}
+
 	baseURL := w.config.SearchBaseURL
 	if baseURL == "" {
 		baseURL = os.Getenv("SEARXNG_BASE_URL")
@@ -642,7 +662,10 @@ func (w *Workflow) searchSettings() factory.Settings {
 	}
 
 	return factory.Settings{
-		Provider: provider,
+		Provider:          provider,
+		Providers:         providers,
+		FallbackThreshold: w.config.SearchFallbackThreshold,
+		FallbackCoolDown:  time.Duration(w.config.SearchFallbackCoolDown * float64(time.Second)),
 		SearxNG: factory.SearxNGSettings{
 			BaseURL:         baseURL,
 			HTTPTimeout:     30 * time.Second,
@@ -664,10 +687,29 @@ func (w *Workflow) searchSettings() factory.Settings {
 // usable, keeping the "no search base URL configured" error actionable per
 // provider.
 func settingsHint(s factory.Settings) string {
+	// A configured chain needs every link, so the hint names them all rather
+	// than guessing which one is missing.
+	if chain := s.EffectiveProviders(); len(chain) > 1 {
+		return "Configure every backend in search.providers (" + strings.Join(chain, ", ") + "), " +
+			"or SEARCH_PROVIDERS."
+	}
 	if s.EffectiveProvider() == search.ProviderScrappingService {
 		return "Set SCRAPPING_SERVICE_BASE_URL (or search.scrapping_service.base_url)."
 	}
 	return "Set SEARXNG_BASE_URL or use --search-base-url."
+}
+
+// splitList splits a comma-separated list setting into trimmed, non-empty
+// elements. It mirrors the spelling internal/config gives the same value.
+func splitList(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if item := strings.TrimSpace(part); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 // getLLMConfig returns LLM configuration from workflow config or environment.

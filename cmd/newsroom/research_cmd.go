@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -92,7 +93,11 @@ type researchFlags struct {
 
 	// Search provider selection (v0.10, issue #184). The scrapping-service
 	// credential follows the same env-reference-only rule as the rest.
-	searchProvider         string
+	searchProvider string
+	// searchProviders is the ordered fallback chain (v0.10, issue #186).
+	searchProviders        string
+	searchFallbackTry      int
+	searchFallbackCoolDown float64
 	searchScrappingURL     string
 	searchScrappingTimeout float64
 	searchScrappingAPIKey  string
@@ -124,6 +129,7 @@ func init() {
 
 	// Search configuration flags
 	researchCmd.Flags().StringVar(&rFlags.searchProvider, "search-provider", "", "search backend: searxng or scrapping-service (default: SEARCH_PROVIDER env or search.provider)")
+	researchCmd.Flags().StringVar(&rFlags.searchProviders, "search-providers", "", "ordered fallback chain, tried in order until one answers (default: SEARCH_PROVIDERS env or search.providers)")
 	researchCmd.Flags().StringVar(&rFlags.searchBaseURL, "search-base-url", "", "search backend base URL; applies to the selected provider (default: SEARXNG_BASE_URL env var)")
 	researchCmd.Flags().StringVar(&rFlags.searchLanguage, "search-language", "", "Search language (RFC 5646 tag, e.g., 'en', 'en-US')")
 	researchCmd.Flags().StringVar(&rFlags.searchTimeRange, "search-time-range", "", "Search time range (e.g., 'last_week', 'last_month', 'last_year')")
@@ -203,6 +209,20 @@ func doResearch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	searchProviders, _, err := appConfig.GetString(config.SettingSearchProviders, flagOverride(cmd, "search-providers"))
+	if err != nil {
+		return err
+	}
+	// The breaker settings are resolved unconditionally so `research` and
+	// `run` honour the same chain behaviour.
+	fallbackTry, _, err := appConfig.GetInt(config.SettingSearchFallbackTry, config.Override{})
+	if err != nil {
+		return err
+	}
+	fallbackCoolDown, _, err := appConfig.GetFloat(config.SettingSearchFallbackCoolDown, config.Override{})
+	if err != nil {
+		return err
+	}
 	searchScrappingURL, _, err := appConfig.GetString(config.SettingSearchScrappingURL, config.Override{})
 	if err != nil {
 		return err
@@ -262,6 +282,9 @@ func doResearch(cmd *cobra.Command, args []string) error {
 	rFlags.searchAPIKey = searchAPIKey
 	rFlags.searchAPIHeader = searchAPIHeader
 	rFlags.searchProvider = searchProvider
+	rFlags.searchProviders = searchProviders
+	rFlags.searchFallbackTry = fallbackTry
+	rFlags.searchFallbackCoolDown = fallbackCoolDown
 	rFlags.searchScrappingURL = searchScrappingURL
 	rFlags.searchScrappingTimeout = searchScrappingTimeout
 	rFlags.searchScrappingAPIKey = searchScrappingAPIKey
@@ -275,16 +298,21 @@ func doResearch(cmd *cobra.Command, args []string) error {
 	// "Search configured" is provider-aware (v0.10, issue #184): the selected
 	// backend must have the endpoint it needs.
 	searchSettings := factory.Settings{
-		Provider:         rFlags.searchProvider,
-		SearxNG:          factory.SearxNGSettings{BaseURL: rFlags.searchBaseURL},
-		ScrappingService: factory.ScrappingServiceSettings{BaseURL: rFlags.searchScrappingURL},
+		Provider:          rFlags.searchProvider,
+		Providers:         config.SplitProviders(rFlags.searchProviders),
+		FallbackThreshold: rFlags.searchFallbackTry,
+		FallbackCoolDown:  time.Duration(rFlags.searchFallbackCoolDown * float64(time.Second)),
+		SearxNG:           factory.SearxNGSettings{BaseURL: rFlags.searchBaseURL},
+		ScrappingService:  factory.ScrappingServiceSettings{BaseURL: rFlags.searchScrappingURL},
 	}
 	searchConfigured := searchSettings.Configured()
 
 	// Validate at least one source mode is configured
 	if !urlsProvided && !searchConfigured {
 		hint := "--search-base-url, SEARXNG_BASE_URL, or search.base_url in the config file"
-		if searchSettings.EffectiveProvider() == search.ProviderScrappingService {
+		if chain := searchSettings.EffectiveProviders(); len(chain) > 1 {
+			hint = "every backend in the chain: " + strings.Join(chain, ", ")
+		} else if searchSettings.EffectiveProvider() == search.ProviderScrappingService {
 			hint = "search.scrapping_service.base_url, SCRAPPING_SERVICE_BASE_URL, or --search-provider scrapping-service in the config file"
 		}
 		return fmt.Errorf("at least one source mode required: provide --url(s) or configure %s", hint)
@@ -372,25 +400,28 @@ func doResearch(cmd *cobra.Command, args []string) error {
 // buildSupplementConfig builds workflow config for supplement mode.
 func buildSupplementConfig() workflow.Config {
 	return workflow.Config{
-		Topic:            rFlags.topic,
-		URLs:             rFlags.urls,
-		OutputPath:       rFlags.outputPath,
-		FetcherConfig:    buildFetcherConfig(),
-		ExtractorConfig:  buildExtractorConfig(),
-		ResearcherConfig: buildResearcherConfig(),
-		LLMBaseURL:       rFlags.llmBaseURL,
-		LLMModel:         rFlags.llmModel,
-		LLMAPIKey:        rFlags.llmAPIKey,
-		LLMTimeout:       rFlags.llmTimeout,
-		AutoDiscover:     true,
-		SupplementMode:   true,
-		DiscoveryConfig:  buildDiscoveryConfigInternal(),
-		SearchBaseURL:    rFlags.searchBaseURL,
-		SearchLanguage:   rFlags.searchLanguage,
-		SearchTimeRange:  rFlags.searchTimeRange,
-		SearchAPIKey:     rFlags.searchAPIKey,
-		SearchAPIHeader:  rFlags.searchAPIHeader,
-		SearchProvider:   rFlags.searchProvider,
+		Topic:                   rFlags.topic,
+		URLs:                    rFlags.urls,
+		OutputPath:              rFlags.outputPath,
+		FetcherConfig:           buildFetcherConfig(),
+		ExtractorConfig:         buildExtractorConfig(),
+		ResearcherConfig:        buildResearcherConfig(),
+		LLMBaseURL:              rFlags.llmBaseURL,
+		LLMModel:                rFlags.llmModel,
+		LLMAPIKey:               rFlags.llmAPIKey,
+		LLMTimeout:              rFlags.llmTimeout,
+		AutoDiscover:            true,
+		SupplementMode:          true,
+		DiscoveryConfig:         buildDiscoveryConfigInternal(),
+		SearchBaseURL:           rFlags.searchBaseURL,
+		SearchLanguage:          rFlags.searchLanguage,
+		SearchTimeRange:         rFlags.searchTimeRange,
+		SearchAPIKey:            rFlags.searchAPIKey,
+		SearchAPIHeader:         rFlags.searchAPIHeader,
+		SearchProvider:          rFlags.searchProvider,
+		SearchProviders:         config.SplitProviders(rFlags.searchProviders),
+		SearchFallbackThreshold: rFlags.searchFallbackTry,
+		SearchFallbackCoolDown:  rFlags.searchFallbackCoolDown,
 
 		SearchScrappingURL:       rFlags.searchScrappingURL,
 		SearchScrappingTimeout:   rFlags.searchScrappingTimeout,
@@ -402,25 +433,28 @@ func buildSupplementConfig() workflow.Config {
 // buildDiscoveryConfig builds workflow config for automatic discovery mode.
 func buildDiscoveryConfig() workflow.Config {
 	return workflow.Config{
-		Topic:            rFlags.topic,
-		URLs:             []string{},
-		OutputPath:       rFlags.outputPath,
-		FetcherConfig:    buildFetcherConfig(),
-		ExtractorConfig:  buildExtractorConfig(),
-		ResearcherConfig: buildResearcherConfig(),
-		LLMBaseURL:       rFlags.llmBaseURL,
-		LLMModel:         rFlags.llmModel,
-		LLMAPIKey:        rFlags.llmAPIKey,
-		LLMTimeout:       rFlags.llmTimeout,
-		AutoDiscover:     true,
-		SupplementMode:   false,
-		DiscoveryConfig:  buildDiscoveryConfigInternal(),
-		SearchBaseURL:    rFlags.searchBaseURL,
-		SearchLanguage:   rFlags.searchLanguage,
-		SearchTimeRange:  rFlags.searchTimeRange,
-		SearchAPIKey:     rFlags.searchAPIKey,
-		SearchAPIHeader:  rFlags.searchAPIHeader,
-		SearchProvider:   rFlags.searchProvider,
+		Topic:                   rFlags.topic,
+		URLs:                    []string{},
+		OutputPath:              rFlags.outputPath,
+		FetcherConfig:           buildFetcherConfig(),
+		ExtractorConfig:         buildExtractorConfig(),
+		ResearcherConfig:        buildResearcherConfig(),
+		LLMBaseURL:              rFlags.llmBaseURL,
+		LLMModel:                rFlags.llmModel,
+		LLMAPIKey:               rFlags.llmAPIKey,
+		LLMTimeout:              rFlags.llmTimeout,
+		AutoDiscover:            true,
+		SupplementMode:          false,
+		DiscoveryConfig:         buildDiscoveryConfigInternal(),
+		SearchBaseURL:           rFlags.searchBaseURL,
+		SearchLanguage:          rFlags.searchLanguage,
+		SearchTimeRange:         rFlags.searchTimeRange,
+		SearchAPIKey:            rFlags.searchAPIKey,
+		SearchAPIHeader:         rFlags.searchAPIHeader,
+		SearchProvider:          rFlags.searchProvider,
+		SearchProviders:         config.SplitProviders(rFlags.searchProviders),
+		SearchFallbackThreshold: rFlags.searchFallbackTry,
+		SearchFallbackCoolDown:  rFlags.searchFallbackCoolDown,
 
 		SearchScrappingURL:       rFlags.searchScrappingURL,
 		SearchScrappingTimeout:   rFlags.searchScrappingTimeout,

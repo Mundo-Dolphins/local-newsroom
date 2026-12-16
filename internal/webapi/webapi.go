@@ -105,6 +105,10 @@ type InfoResponse struct {
 	// SearchProvider is the selected search backend (v0.10, issue #184):
 	// "searxng" or "scrapping-service".
 	SearchProvider string `json:"search_provider,omitempty"`
+	// SearchProviders is the ordered fallback chain (v0.10, issue #186), in
+	// the order the backends are tried. It has more than one entry only when
+	// a chain is configured.
+	SearchProviders []string `json:"search_providers,omitempty"`
 	// DefaultFormat is the configured default output format ("" unset).
 	DefaultFormat string `json:"default_format,omitempty"`
 	// DefaultProfile is the configured profiles.name ("" unset).
@@ -318,6 +322,7 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 		SearchConfigured: info.SearchConfigured,
 		SearchBaseURL:    run.RedactSecrets(info.SearchBaseURL),
 		SearchProvider:   info.SearchProvider,
+		SearchProviders:  info.SearchProviders,
 		DefaultFormat:    info.OutputFormat,
 		DefaultProfile:   info.ProfilesDefault,
 		ProfilePreset:    info.ProfilePreset,

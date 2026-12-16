@@ -136,6 +136,9 @@ func (a *App) Info() (Info, error) {
 	if v, _, err := a.get(config.SettingSearchProvider); err == nil {
 		searchSettings.Provider = v
 	}
+	if v, _, err := a.get(config.SettingSearchProviders); err == nil {
+		searchSettings.Providers = config.SplitProviders(v)
+	}
 	if v, _, err := a.get(config.SettingSearchBaseURL); err == nil {
 		searchSettings.SearxNG.BaseURL = v
 	}
@@ -143,6 +146,7 @@ func (a *App) Info() (Info, error) {
 		searchSettings.ScrappingService.BaseURL = v
 	}
 	info.SearchProvider = searchSettings.EffectiveProvider()
+	info.SearchProviders = searchSettings.EffectiveProviders()
 	info.SearchBaseURL = searchSettings.BaseURL()
 	info.SearchConfigured = searchSettings.Configured()
 	if v, _, err := a.get(config.SettingOutputFormat); err == nil {

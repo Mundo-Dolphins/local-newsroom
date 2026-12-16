@@ -467,6 +467,18 @@ func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Overrid
 	if r.searchProvider, _, err = resolve(config.SettingSearchProvider); err != nil {
 		return nil, err
 	}
+	// The ordered fallback chain (v0.10, issue #186). It resolves
+	// unconditionally so `config show` and the run manifest report the order a
+	// run would use; an empty value means the chain is search.provider alone.
+	if r.searchProviderChain, _, err = resolve(config.SettingSearchProviders); err != nil {
+		return nil, err
+	}
+	if r.searchFallbackTry, _, err = resolveInt(config.SettingSearchFallbackTry); err != nil {
+		return nil, err
+	}
+	if r.searchFallbackCoolDown, _, err = resolveFloat(config.SettingSearchFallbackCoolDown); err != nil {
+		return nil, err
+	}
 	if r.searchBaseURL, _, err = resolve(config.SettingSearchBaseURL); err != nil {
 		return nil, err
 	}

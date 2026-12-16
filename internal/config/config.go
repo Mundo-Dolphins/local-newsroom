@@ -74,6 +74,11 @@ var (
 	ErrSecretInConfig = errors.New("secrets must not be stored in the config file")
 )
 
+// ListSeparator joins the elements of an ordered list setting into the single
+// string the resolution chain carries. It is the separator the environment
+// layer uses too, so a list has one spelling everywhere.
+const ListSeparator = ","
+
 // ---------------------------------------------------------------------------
 // File schema
 // ---------------------------------------------------------------------------
@@ -134,6 +139,17 @@ type SearchSection struct {
 	// Provider selects the search backend: "searxng" (default) or
 	// "scrapping-service".
 	Provider *string `yaml:"provider"`
+	// Providers is the ordered fallback chain (v0.10, issue #186): the
+	// backends tried in order until one answers. When absent, the chain is
+	// just Provider. A config file may spell it as a YAML sequence or as a
+	// single comma-separated string, because the environment variable and the
+	// CLI flag have no sequences.
+	Providers StringList `yaml:"providers"`
+	// FallbackThreshold is how many consecutive availability failures open a
+	// backend's circuit breaker.
+	FallbackThreshold *int `yaml:"fallback_threshold"`
+	// FallbackCoolDown is how long an open circuit stays open, in seconds.
+	FallbackCoolDown *float64 `yaml:"fallback_cool_down"`
 	// BaseURL is the SearXNG instance URL (e.g. "http://raspberrypi:8080").
 	// For provider "searxng" this is the endpoint; other providers read
 	// their own section.
@@ -613,6 +629,65 @@ func bstr(p *bool) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatBool(*p), true
+}
+
+// strs converts an ordered list leaf to its canonical string form: the
+// elements joined by the list separator, in order.
+//
+// The resolution chain carries strings, so an ordered list collapses to the
+// same comma-separated spelling the environment layer uses. That keeps one
+// spelling for "newsroom config show", the run manifest and the env var, and
+// means an operator can read the resolved order without learning a second
+// format.
+func strs(l StringList) (string, bool) {
+	if len(l) == 0 {
+		return "", false
+	}
+	return strings.Join(l, ListSeparator), true
+}
+
+// StringList is an ordered list of strings read from the config file.
+//
+// It accepts either spelling a user might reasonably reach for: a YAML
+// sequence, or a single separator-delimited string. Both have to work
+// because $SEARCH_PROVIDERS and --search-providers have no sequences, and an
+// operator who sets the variable one way and the file the other should not
+// get a parse error.
+type StringList []string
+
+// UnmarshalYAML accepts a sequence, a scalar, or null.
+func (l *StringList) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.SequenceNode:
+		var items []string
+		if err := node.Decode(&items); err != nil {
+			return fmt.Errorf("expected a list of names or a %s-separated string: %w", ListSeparator, err)
+		}
+		*l = trimList(items)
+		return nil
+	case yaml.ScalarNode:
+		if node.Tag == "!!null" {
+			*l = nil
+			return nil
+		}
+		*l = trimList(strings.Split(node.Value, ListSeparator))
+		return nil
+	default:
+		return fmt.Errorf("expected a list of names or a %s-separated string", ListSeparator)
+	}
+}
+
+// trimList trims each element without dropping any.
+//
+// Blanks are left in place so the shared validator rejects them exactly as it
+// rejects them in $SEARCH_PROVIDERS: a typo the operator should hear about is
+// not silently repaired here.
+func trimList(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, strings.TrimSpace(item))
+	}
+	return out
 }
 
 // scrappingService returns the search.scrapping_service section as a value,

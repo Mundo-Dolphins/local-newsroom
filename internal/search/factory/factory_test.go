@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/search/fallback"
 )
 
 func TestEffectiveProviderDefaultsToSearxNG(t *testing.T) {
@@ -242,4 +244,206 @@ func TestErrInvalidConfigIsDistinct(t *testing.T) {
 	// errors.Is must not confuse the two configuration failure classes.
 	assert.False(t, errors.Is(factory.ErrProviderNotRegistered, factory.ErrInvalidConfig))
 	assert.False(t, errors.Is(factory.ErrInvalidConfig, factory.ErrProviderNotRegistered))
+}
+
+// ---------------------------------------------------------------------------
+// Ordered fallback chain (issue #186)
+// ---------------------------------------------------------------------------
+
+func TestEffectiveProvidersDefaultsToTheSingleSelectedProvider(t *testing.T) {
+	// Pre-v0.10 and plain v0.10 single-provider configurations: no chain is
+	// configured, so the chain is the selected provider and nothing else.
+	assert.Equal(t, []string{search.ProviderSearxNG}, factory.Settings{}.EffectiveProviders())
+	assert.Equal(t, []string{search.ProviderScrappingService},
+		factory.Settings{Provider: search.ProviderScrappingService}.EffectiveProviders())
+}
+
+func TestEffectiveProvidersKeepsTheConfiguredOrder(t *testing.T) {
+	// The order is the operator's intent: the first entry is the preferred
+	// backend, not an arbitrary set member.
+	s := factory.Settings{
+		Provider:  search.ProviderSearxNG,
+		Providers: []string{search.ProviderScrappingService, search.ProviderSearxNG},
+	}
+	assert.Equal(t, []string{search.ProviderScrappingService, search.ProviderSearxNG}, s.EffectiveProviders())
+}
+
+func TestEffectiveProvidersDropsEmptyEntriesAndDuplicates(t *testing.T) {
+	// A stray separator in "searxng,,scrapping-service" and an accidental
+	// repeat must not produce a chain with a blank or repeated link.
+	s := factory.Settings{Providers: []string{" searxng ", "", search.ProviderSearxNG, search.ProviderScrappingService, ""}}
+	assert.Equal(t, []string{search.ProviderSearxNG, search.ProviderScrappingService}, s.EffectiveProviders())
+}
+
+func TestConfiguredRequiresEveryLinkOfTheChain(t *testing.T) {
+	// A chain is only usable when *all* of its backends are usable, because
+	// Build refuses the chain outright otherwise. Reporting the chain as
+	// configured would offer a run that fails at startup.
+	s := factory.Settings{
+		Providers: []string{search.ProviderSearxNG, search.ProviderScrappingService},
+		SearxNG:   factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+	}
+	assert.False(t, s.Configured(), "a chain with an unconfigured link must not count as configured")
+
+	s.ScrappingService.BaseURL = "http://scrapping.local"
+	assert.True(t, s.Configured())
+}
+
+func TestConfiguredIgnoresTheHeadProviderWhenAChainIsConfigured(t *testing.T) {
+	// search.provider names the first preference; when a chain is configured
+	// the chain is what matters, so a missing searxng URL is irrelevant.
+	s := factory.Settings{
+		Provider:         search.ProviderSearxNG,
+		Providers:        []string{search.ProviderScrappingService},
+		ScrappingService: factory.ScrappingServiceSettings{BaseURL: "http://scrapping.local"},
+	}
+	assert.True(t, s.Configured())
+}
+
+func TestBuildAlwaysWrapsSoProvenanceIsUniform(t *testing.T) {
+	// "every search.Response records which provider answered" has to hold for
+	// the default single-backend configuration too, or downstream consumers
+	// need a special case per configuration shape.
+	provider, err := factory.Build(factory.Settings{
+		SearxNG: factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+	})
+	require.NoError(t, err)
+
+	chain, ok := provider.(*fallback.Provider)
+	require.True(t, ok, "a single-backend build must still be a fallback.Provider, got %T", provider)
+	assert.Equal(t, []string{search.ProviderSearxNG}, chain.Backends())
+}
+
+func TestBuildSingleBackendRecordsItsOwnProvenance(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	provider, err := factory.Build(factory.Settings{
+		SearxNG: factory.SearxNGSettings{BaseURL: srv.URL},
+	})
+	require.NoError(t, err)
+
+	resp, err := provider.Search(context.Background(), search.Request{Query: "q"})
+	require.NoError(t, err)
+	assert.Equal(t, search.ProviderSearxNG, resp.ProviderInfo[fallback.InfoProvider])
+	assert.Equal(t, search.ProviderSearxNG, resp.ProviderInfo[fallback.InfoAttempted])
+	assert.Equal(t, "false", resp.ProviderInfo[fallback.InfoFallback])
+}
+
+func TestBuildChainReturnsAFallbackProvider(t *testing.T) {
+	provider, err := factory.Build(factory.Settings{
+		Providers: []string{search.ProviderSearxNG, search.ProviderScrappingService},
+		SearxNG:   factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+		ScrappingService: factory.ScrappingServiceSettings{
+			BaseURL: "http://scrapping.local",
+			APIKey:  "k",
+		},
+	})
+	require.NoError(t, err)
+
+	chain, ok := provider.(*fallback.Provider)
+	require.True(t, ok, "a multi-backend chain must be a fallback.Provider, got %T", provider)
+	assert.Equal(t, []string{search.ProviderSearxNG, search.ProviderScrappingService}, chain.Backends())
+}
+
+func TestBuildChainRefusesWhenOneLinkCannotBeBuilt(t *testing.T) {
+	// Dropping the unusable link would leave the operator believing they have
+	// a fallback they do not. The failure names the link instead.
+	_, err := factory.Build(factory.Settings{
+		Providers: []string{search.ProviderSearxNG, search.ProviderScrappingService},
+		SearxNG:   factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+		// scrapping-service deliberately has no base URL.
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), search.ProviderScrappingService)
+}
+
+func TestBuildChainRejectsAnUnknownName(t *testing.T) {
+	_, err := factory.Build(factory.Settings{
+		Providers: []string{search.ProviderSearxNG, "no-such-provider"},
+		SearxNG:   factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, factory.ErrInvalidConfig)
+}
+
+func TestBuildChainFallbackFallsBackWhenTheHeadBackendIsDown(t *testing.T) {
+	// End-to-end through the factory: the head backend points at a closed
+	// port, so the chain has to land on the second backend.
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	provider, err := factory.Build(factory.Settings{
+		Providers: []string{search.ProviderSearxNG, search.ProviderScrappingService},
+		// Port 1 is not listening: the head backend fails to connect.
+		SearxNG:          factory.SearxNGSettings{BaseURL: "http://127.0.0.1:1"},
+		ScrappingService: factory.ScrappingServiceSettings{BaseURL: srv.URL},
+	})
+	require.NoError(t, err)
+
+	resp, err := provider.Search(context.Background(), search.Request{Query: "q"})
+	require.NoError(t, err, "a down head backend must not fail the whole chain")
+
+	_, ok := provider.(*fallback.Provider)
+	require.True(t, ok, "a two-backend chain must be a fallback.Provider, got %T", provider)
+	info := resp.ProviderInfo
+	assert.Equal(t, search.ProviderScrappingService, info[fallback.InfoProvider])
+	assert.Equal(t, "true", info[fallback.InfoFallback])
+	assert.Equal(t, search.ProviderSearxNG+", "+search.ProviderScrappingService, info[fallback.InfoAttempted])
+	assert.Contains(t, info[fallback.InfoFailures], search.ProviderSearxNG)
+
+	// The unreachable backend was never dialled (nothing listens on port 1);
+	// the only HTTP traffic reached scrapping-service.
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Contains(t, paths, "/v1/search", "the fallback backend served the search")
+}
+
+func TestBuildChainForwardsTheBreakerConfiguration(t *testing.T) {
+	// The chain honours the configured threshold and cool-down; a chain that
+	// ignored them would silently fall back to hard-coded values.
+	provider, err := factory.Build(factory.Settings{
+		Providers:         []string{search.ProviderSearxNG, search.ProviderScrappingService},
+		SearxNG:           factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+		ScrappingService:  factory.ScrappingServiceSettings{BaseURL: "http://scrapping.local"},
+		FallbackThreshold: 5,
+		FallbackCoolDown:  2 * time.Minute,
+	})
+	require.NoError(t, err)
+
+	chain := provider.(*fallback.Provider)
+	states := chain.Circuits()
+	require.Len(t, states, 2)
+	for _, s := range states {
+		assert.Equal(t, "closed", s.State, "%s must start closed", s.Backend)
+		assert.Equal(t, 5, s.Threshold)
+		assert.Equal(t, 2*time.Minute, s.CoolDown)
+	}
+}
+
+func TestBuildChainFallsBackToTheDefaultsForAnUnsetBreakerConfiguration(t *testing.T) {
+	// A configuration that never mentions the breaker must not end up with a
+	// zero threshold (opening on the first failure) or a zero cool-down.
+	provider, err := factory.Build(factory.Settings{
+		Providers:        []string{search.ProviderSearxNG, search.ProviderScrappingService},
+		SearxNG:          factory.SearxNGSettings{BaseURL: "http://searxng.local"},
+		ScrappingService: factory.ScrappingServiceSettings{BaseURL: "http://scrapping.local"},
+	})
+	require.NoError(t, err)
+
+	for _, s := range provider.(*fallback.Provider).Circuits() {
+		assert.Equal(t, fallback.DefaultThreshold, s.Threshold)
+		assert.Equal(t, fallback.DefaultCoolDown, s.CoolDown)
+	}
 }

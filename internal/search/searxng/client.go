@@ -416,6 +416,16 @@ func (e *SearchError) Error() string {
 	return fmt.Sprintf("search error (HTTP %d): %s", e.Status, e.Message)
 }
 
+// Unavailable reports whether the failure is an availability problem (see
+// search.Unavailable): the instance is there but failing (5xx) or asking us
+// to slow down (429). A 4xx — including the 403 that usually means JSON
+// output is not enabled — is a property of the request or of the instance's
+// configuration, and another backend would not be configured differently by
+// accident.
+func (e *SearchError) Unavailable() bool {
+	return e.Status >= 500 || e.Status == http.StatusTooManyRequests
+}
+
 func (e *SearchError) Is(target error) bool {
 	_, ok := target.(*SearchError)
 	return ok
