@@ -87,6 +87,16 @@ type Bundle struct {
 	// Candidates is the number of discovery candidates before selection.
 	Candidates int
 
+	// SearchProvenance records, per query, which search provider served it and
+	// what the reviewer should know (cached, stale, warned, how long it took).
+	// Nil for runs that did not search, and for runs recorded before
+	// provenance was persisted.
+	SearchProvenance []discovery.QueryProvenance
+
+	// SourceProviders maps a selected source URL to the search provider that
+	// discovered it, so the bundle can cite where each source came from.
+	SourceProviders map[string]string
+
 	// DocumentsCount is the number of normalized documents the extract stage
 	// produced (0 when not reached).
 	DocumentsCount int
@@ -234,14 +244,15 @@ type StageInfo struct {
 // the review reads back exactly what was written.
 
 type sourcesIndex struct {
-	Mode         run.SourceMode        `json:"mode"`
-	Topic        string                `json:"topic"`
-	Language     string                `json:"language,omitempty"`
-	ExplicitURLs []string              `json:"explicit_urls,omitempty"`
-	Queries      []planner.SearchQuery `json:"queries,omitempty"`
-	Candidates   []discovery.Candidate `json:"candidates,omitempty"`
-	Selected     []string              `json:"selected"`
-	SelectedAt   time.Time             `json:"selected_at"`
+	Mode         run.SourceMode              `json:"mode"`
+	Topic        string                      `json:"topic"`
+	Language     string                      `json:"language,omitempty"`
+	ExplicitURLs []string                    `json:"explicit_urls,omitempty"`
+	Queries      []planner.SearchQuery       `json:"queries,omitempty"`
+	Candidates   []discovery.Candidate       `json:"candidates,omitempty"`
+	Selected     []string                    `json:"selected"`
+	SelectedAt   time.Time                   `json:"selected_at"`
+	Search       []discovery.QueryProvenance `json:"search_provenance,omitempty"`
 }
 
 type fetchIndex struct {
@@ -371,6 +382,10 @@ func Build(store runner.Store, m *run.Manifest) (*Bundle, error) {
 		b.Candidates = len(si.Candidates)
 		for _, q := range si.Queries {
 			b.Queries = append(b.Queries, q.Query)
+		}
+		b.SearchProvenance = si.Search
+		if providers := sourceProviders(si.Candidates); len(providers) > 0 {
+			b.SourceProviders = providers
 		}
 	}
 

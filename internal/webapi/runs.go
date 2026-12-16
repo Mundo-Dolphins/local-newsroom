@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
@@ -153,6 +154,11 @@ type RunDetailResponse struct {
 	PublicationTargets   int    `json:"publication_targets"`
 	PublicationSucceeded int    `json:"publication_succeeded"`
 	PublicationFailed    int    `json:"publication_failed"`
+
+	// Search is the run's search provenance: which providers served the
+	// discovery, whether a fallback answered, and whether results were served
+	// stale or from a cache (issue #187). Omitted for runs that did not search.
+	Search *discovery.SearchProvenance `json:"search_provenance,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -444,6 +450,7 @@ func runDetailResponse(d app.RunDetail) RunDetailResponse {
 		PublicationTargets:   d.PublicationTargets,
 		PublicationSucceeded: d.PublicationSucceeded,
 		PublicationFailed:    d.PublicationFailed,
+		Search:               d.Search,
 	}
 }
 

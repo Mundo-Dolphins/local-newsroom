@@ -50,25 +50,24 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
 )
 
-// ProviderInfo keys the wrapper writes into Response.ProviderInfo.
-//
-// They are prefixed "search_" because the scrapping-service adapter already
-// uses "provider", "providers_attempted" and "fallback_occurred" for its own
-// upstream fallback; without the prefix an operator could not tell a
-// newsroom-level fallback from a service-level one.
+// The ProviderInfo keys this package writes are shared with every consumer of
+// search provenance and are declared with the search contract (see
+// search.InfoProvider and friends); they are re-exported here only so a caller
+// that already holds a *fallback.Provider does not have to reach across
+// packages to name a key.
 const (
 	// InfoProvider names the backend that answered.
-	InfoProvider = "search_provider"
+	InfoProvider = search.InfoProvider
 	// InfoAttempted lists the backends that were called, in order.
-	InfoAttempted = "search_providers_attempted"
+	InfoAttempted = search.InfoAttempted
 	// InfoSkipped lists the backends the circuit breaker bypassed.
-	InfoSkipped = "search_providers_skipped"
+	InfoSkipped = search.InfoSkipped
 	// InfoFallback reports whether the answer came from a backend other than
 	// the first one.
-	InfoFallback = "search_fallback"
+	InfoFallback = search.InfoFallback
 	// InfoFailures lists the backends that failed before the winner, as
 	// "name: reason" pairs.
-	InfoFailures = "search_provider_failures"
+	InfoFailures = search.InfoFailures
 )
 
 // Backend is one link in the chain: a configured name and the provider that

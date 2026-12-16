@@ -67,6 +67,17 @@ type sourcesIndex struct {
 	// MemoryEntityIDs lists the memory entity IDs behind MemoryHints
 	// (provenance bookkeeping; empty = no matched entities).
 	MemoryEntityIDs []string `json:"memory_entity_ids,omitempty"`
+
+	// Search records, per planned query, which search backend served it and
+	// what the operator should know about the answer (issue #187): the
+	// provider, the order tried, cache/stale state, provider warnings and the
+	// elapsed time.
+	//
+	// It holds no results and no raw provider payloads — the selected URLs are
+	// already in Selected and the candidates in Candidates. A run written
+	// before this field has no search provenance, which is why it is optional:
+	// old runs keep loading, they simply cannot say who answered.
+	Search []discovery.QueryProvenance `json:"search_provenance,omitempty"`
 }
 
 // fetchIndex records the outcome of every attempted URL retrieval.
@@ -285,6 +296,8 @@ func (o *Orchestrator) runDiscovery(ctx context.Context, in *runner.StageInput) 
 		}
 		idx.Queries = res.PlannedQueries
 		idx.Candidates = res.Candidates
+		idx.Search = res.QueryProvenances()
+		out.Warnings = append(out.Warnings, searchProvenanceWarnings(res)...)
 
 		// The recipe's source policy only narrows the selection: preferred
 		// domains order candidates first, the recipe's max_sources clamps the

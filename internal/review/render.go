@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 )
@@ -389,20 +390,127 @@ func (b *Bundle) renderSources(out *strings.Builder) {
 	if len(b.FetchResults) > 0 {
 		fmt.Fprintf(out, "Fetched: %d of %d succeeded%s\n\n",
 			b.FetchSuccesses, len(b.FetchResults), failedSuffix(b))
-		out.WriteString("| Source | URL | Retrieval |\n|---|---|---|\n")
+		// The "found by" column is only emitted when the run actually knows
+		// which provider discovered its sources: an empty column would read as
+		// "no provider found anything".
+		found := b.anySourceProvider()
+		if found {
+			out.WriteString("| Source | URL | Found by | Retrieval |\n|---|---|---|---|\n")
+		} else {
+			out.WriteString("| Source | URL | Retrieval |\n|---|---|---|\n")
+		}
 		for _, f := range b.FetchResults {
 			label := f.Title
 			if label == "" {
 				label = f.URL
+			}
+			if found {
+				fmt.Fprintf(out, "| %s | %s | %s | %s |\n",
+					esc(label), link(f.URL), esc(b.SourceProviders[f.URL]), fetchOutcome(f))
+				continue
 			}
 			fmt.Fprintf(out, "| %s | %s | %s |\n",
 				esc(label), link(f.URL), fetchOutcome(f))
 		}
 		out.WriteString("\n")
 	}
+	b.renderSearchProvenance(out)
 	if b.DocumentsCount > 0 {
 		fmt.Fprintf(out, "Documents extracted: %d\n\n", b.DocumentsCount)
 	}
+}
+
+// anySourceProvider reports whether any source has a known discovering
+// provider.
+func (b *Bundle) anySourceProvider() bool {
+	for _, u := range b.SourcesSelected {
+		if b.SourceProviders[u] != "" {
+			return true
+		}
+	}
+	for _, f := range b.FetchResults {
+		if b.SourceProviders[f.URL] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// renderSearchProvenance records which search provider served each discovery
+// query.
+//
+// A reviewer reading the bundle is reconstructing why these sources exist, and
+// "which backend answered" is part of that answer: a run whose sources came
+// from a fallback provider, or from a stale cache, is a run whose evidence
+// deserves a second look.
+func (b *Bundle) renderSearchProvenance(out *strings.Builder) {
+	if len(b.SearchProvenance) == 0 {
+		return
+	}
+	out.WriteString("### Search provenance\n\n")
+	out.WriteString("| # | Query | Provider | Attempted | Results | Cache | Elapsed |\n")
+	out.WriteString("|---|---|---|---|---|---|---|\n")
+	for _, q := range b.SearchProvenance {
+		attempted := strings.Join(q.Attempted, " → ")
+		if q.Fallback {
+			attempted += " (fallback)"
+		}
+		if len(q.Skipped) > 0 {
+			attempted += " (skipped: " + strings.Join(q.Skipped, ", ") + ")"
+		}
+		cache := "fresh"
+		switch {
+		case q.Stale:
+			cache = "stale"
+		case q.FromCache:
+			cache = "cached"
+		}
+		fmt.Fprintf(out, "| %d | %s | %s | %s | %d | %s | %dms |\n",
+			q.QueryIndex, esc(q.Query), esc(orDash(q.Provider)), esc(orDash(attempted)),
+			q.ResultsReturned, cache, q.ElapsedMS)
+	}
+	out.WriteString("\n")
+
+	var warnings []string
+	for _, q := range b.SearchProvenance {
+		warnings = append(warnings, q.Warnings...)
+	}
+	if len(warnings) > 0 {
+		out.WriteString("Provider warnings:")
+		for _, w := range warnings {
+			out.WriteString("- " + esc(w) + "\n")
+		}
+		out.WriteString("\n")
+	}
+}
+
+// orDash renders an unknown value as an em dash rather than an empty cell.
+func orDash(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "—"
+	}
+	return v
+}
+
+// sourceProviders maps every discovery candidate URL to the search provider
+// that returned it, so the bundle can cite where a source was found.
+//
+// The candidate with the best rank wins when a URL was returned by more than
+// one provider, matching how the candidate itself records its provenance.
+func sourceProviders(cands []discovery.Candidate) map[string]string {
+	out := make(map[string]string, len(cands))
+	for _, c := range cands {
+		u := strings.TrimSpace(c.CandidateURL)
+		if u == "" {
+			continue
+		}
+		name := c.BestProviderName
+		if name == "" {
+			continue
+		}
+		out[u] = name
+	}
+	return out
 }
 
 func failedSuffix(b *Bundle) string {
