@@ -247,6 +247,13 @@ func recipeInputOptions(inputs []recipes.Input) []RecipeInputOption {
 			Pattern:     in.Pattern,
 			Min:         in.Min,
 			Max:         in.Max,
+			// The UI hints are pass-through: the engine bounds and scans them at
+			// load time, and a form decides how (or whether) to show them.
+			Label:       in.Label,
+			Placeholder: in.Placeholder,
+			Example:     in.Example,
+			Group:       in.Group,
+			Multiline:   in.Multiline,
 		})
 	}
 	return out

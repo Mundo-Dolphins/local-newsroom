@@ -19,10 +19,12 @@ import {
   describeInput,
   emptyRequired,
   errorsByName,
+  groupFields,
   groupRecipes,
   isURLList,
   labelFor,
   localHint,
+  multiline,
   parseURLList,
   providedInputs,
   runBody,
@@ -191,6 +193,91 @@ test("a label reads like prose, and a declared label wins", () => {
   assert.equal(labelFor("game_date"), "Game Date");
   assert.equal(labelFor("stats_urls"), "Stats Urls");
   assert.equal(labelFor("anything", { label: "Game date" }), "Game date");
+});
+
+// ---------------------------------------------------------------------------
+// The optional UI hints (issue #182)
+// ---------------------------------------------------------------------------
+
+test("the recipe's hints decorate the field without changing its control", () => {
+  const field = describeInput({
+    name: "notes",
+    type: "string",
+    label: "Editor's note",
+    example: "Two games decided on the final play.",
+    group: "Edition",
+    description: "A short note for the front.",
+  });
+  assert.equal(field.label, "Editor's note");
+  assert.equal(field.help, "A short note for the front.");
+  assert.equal(field.example, "Two games decided on the final play.");
+  assert.equal(field.group, "Edition");
+  assert.equal(field.multiline, false, "a hint is not a control request");
+  assert.equal(field.control, "text", "a short string stays a text input");
+});
+
+test("a declared placeholder wins over the shape placeholder", () => {
+  assert.equal(describeInput({ name: "week", type: "week" }).placeholder, "1");
+  assert.equal(describeInput({ name: "week", type: "week", placeholder: "1-17" }).placeholder, "1-17");
+  assert.equal(describeInput({ name: "feed", type: "url", placeholder: "Absolute URL" }).placeholder, "Absolute URL");
+  assert.equal(describeInput({ name: "count", type: "int" }).placeholder, "0");
+  // A placeholder that says nothing is the same as no placeholder.
+  assert.equal(describeInput({ name: "count", type: "int", placeholder: "   " }).placeholder, "0");
+});
+
+test("multiline asks for a textarea on a string and is ignored where it has no meaning", () => {
+  assert.equal(describeInput({ name: "notes", type: "string", multiline: true }).control, "textarea");
+  assert.equal(describeInput({ name: "notes", type: "string", multiline: true }).multiline, true);
+  assert.equal(describeInput({ name: "count", type: "int", multiline: true }).control, "number");
+  assert.equal(describeInput({ name: "feed", type: "url", multiline: true }).control, "url");
+  assert.equal(
+    describeInput({ name: "league", type: "string", choices: ["nfl"], multiline: true }).control,
+    "select",
+    "an enum is a select: the loader rejects the combination anyway",
+  );
+  assert.equal(multiline({ type: "int", multiline: true }), false);
+  assert.equal(multiline(undefined), false);
+});
+
+test("groupFields keeps declaration order and gives ungrouped fields their own section", () => {
+  const fields = [
+    { name: "week", group: "Edition" },
+    { name: "date", group: "Edition" },
+    { name: "topic", group: "" },
+    { name: "tone", group: "" },
+    { name: "notes", group: "Edition" },
+  ];
+  assert.deepEqual(
+    groupFields(fields).map((section) => [section.group, section.fields.map((f) => f.name)]),
+    [
+      ["Edition", ["week", "date"]],
+      ["", ["topic", "tone"]],
+      ["Edition", ["notes"]],
+    ],
+    "a group is never gathered out of order",
+  );
+  assert.deepEqual(groupFields(undefined), []);
+  // A recipe with no groups renders as one untitled section: no heading at all.
+  const plain = groupFields([{ name: "a" }, { name: "b" }]);
+  assert.equal(plain.length, 1);
+  assert.equal(plain[0].group, "");
+  assert.deepEqual(
+    plain[0].fields.map((f) => f.name),
+    ["a", "b"],
+  );
+});
+
+test("an input with no hints describes itself exactly as it did before", () => {
+  const bare = describeInput({ name: "game_date", type: "date" });
+  assert.equal(bare.example, "");
+  assert.equal(bare.group, "");
+  assert.equal(bare.multiline, false);
+  assert.equal(bare.placeholder, "");
+  assert.equal(bare.label, "Game Date", "the name is the fallback label");
+  // The hint keys are absent from the payload of an unhinted input, so the
+  // descriptors stay the ones issue #177 produced.
+  const fromAPI = describeForm([{ name: "week", type: "week", required: true }]);
+  assert.deepEqual(Object.keys(fromAPI[0]).sort(), Object.keys(bare).sort());
 });
 
 test("parseURLList accepts one per line and the pasted forms the recipes document", () => {

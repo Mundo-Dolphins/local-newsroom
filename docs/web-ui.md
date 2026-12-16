@@ -194,10 +194,25 @@ What a declared input becomes:
 | `type: int` | a number field bounded by `min`/`max` |
 | `type: date` | a date field |
 | `type: url` | a URL field |
+| `multiline: true` on a string | a textarea (multi-line value) |
 | a string over 256 chars, or a name ending in `_urls` | a textarea (`*_urls` takes one URL per line) |
 | anything else | a text field |
 
-`description` becomes the field's help text. The recipe is **data, never
+`description` becomes the field's help text. Five further fields are **optional
+UI hints** a recipe may declare to make the form friendlier
+([`recipes-v0.6.md` §3](recipes-v0.6.md) is the authoritative reference):
+
+| Hint | The form does with it |
+| --- | --- |
+| `label` | shows it as the field's name; absent, the input's own name is split into words (`game_date` → "Game Date") |
+| `placeholder` | shows it inside the empty control; absent, the shape the type implies (`1` for a week, `0` for a number) |
+| `example` | appends "Example: …" to the help text |
+| `group` | puts the field under a heading with the recipe's name for that section; consecutive inputs of one group share a heading, and inputs without a group are never moved under one |
+| `multiline` | picks the textarea control |
+
+A hint is decoration: it changes nothing about what the run resolves, and it
+never reaches a prompt. A recipe that declares no hints at all renders exactly
+the form above. The recipe is **data, never
 code**: the engine parses and constrains it, never executes it — see
 [`recipes-v0.6.md`](recipes-v0.6.md). Recipes live in the profile tree:
 

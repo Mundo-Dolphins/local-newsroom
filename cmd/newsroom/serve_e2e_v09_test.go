@@ -36,7 +36,8 @@ import (
 
 // v09Recipe is the recipe the operator's form is built from. It declares every
 // input kind the form has to render (a required week, a choice, a defaulted
-// slug) and locks the output format, so the form cannot wander off it.
+// slug, a multi-line note), the optional UI hints that make the form friendly,
+// and a locked output format, so the form cannot wander off it.
 const v09Recipe = `
 schema: 0.6.0
 id: week-recap
@@ -49,6 +50,9 @@ inputs:
     type: week
     required: true
     description: NFL week number.
+    label: Week number
+    placeholder: 1-17
+    group: Edition
   - name: beat
     type: string
     default: dolphins
@@ -56,6 +60,12 @@ inputs:
   - name: slug
     type: string
     pattern: "^[a-z0-9-]+$"
+    group: Edition
+  - name: notes
+    type: string
+    label: Editor's note
+    example: Two games decided on the final play.
+    multiline: true
 research:
   instructions: Cover the week's games and injury reports.
 `
@@ -119,8 +129,8 @@ func TestE2E_v09_WebUIFromRecipeFormToRenderedArticle(t *testing.T) {
 	if !detail.FormatLocked || detail.OutputFormat != "article" {
 		t.Errorf("recipe detail = %+v, want a locked article format", detail)
 	}
-	if got := inputNames(detail.Inputs); strings.Join(got, ",") != "week,beat,slug" {
-		t.Fatalf("inputs = %v, want week, beat, slug", got)
+	if got := inputNames(detail.Inputs); strings.Join(got, ",") != "week,beat,slug,notes" {
+		t.Fatalf("inputs = %v, want week, beat, slug, notes", got)
 	}
 	if got := detail.Inputs[0]; !got.Required || got.Type != "week" {
 		t.Errorf("week input = %+v, want a required week", got)
@@ -136,6 +146,22 @@ func TestE2E_v09_WebUIFromRecipeFormToRenderedArticle(t *testing.T) {
 	if detail.TopicTemplate != "Week Recap" || detail.TopicDerivation == "" {
 		t.Errorf("topic derivation = %+v / %+v, want the recipe title and its explanation",
 			detail.TopicTemplate, detail.TopicDerivation)
+	}
+	// The optional UI hints travel with the schema (issue #182): they are what
+	// makes the generated form friendly, and they change nothing else.
+	week := detail.Inputs[0]
+	if week.Label != "Week number" || week.Placeholder != "1-17" || week.Group != "Edition" {
+		t.Errorf("week hints = %+v, want the declared label, placeholder and group", week)
+	}
+	if week.Multiline {
+		t.Error("week.Multiline = true, want false: a week is a bounded number")
+	}
+	notes := detail.Inputs[3]
+	if !notes.Multiline || notes.Label != "Editor's note" || notes.Example == "" {
+		t.Errorf("notes hints = %+v, want the declared multiline note", notes)
+	}
+	if beat := detail.Inputs[1]; beat.Label != "" || beat.Group != "" || beat.Multiline {
+		t.Errorf("beat hints = %+v, want no hints: the form falls back to the name", beat)
 	}
 
 	// 4. A form the operator has not filled in is refused — per field, and

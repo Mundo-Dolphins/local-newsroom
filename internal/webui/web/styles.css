@@ -361,6 +361,17 @@ button.primary {
   font-size: 0.85rem;
 }
 
+/* A recipe may group its inputs (`group:` on an input, issue #182). The
+   heading is decoration only: the fields keep their declared order and the
+   form stays one continuous set of controls. */
+.field-group {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
 .required {
   color: var(--muted);
   font-weight: 400;

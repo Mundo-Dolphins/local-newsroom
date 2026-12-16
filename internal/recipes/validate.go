@@ -161,6 +161,46 @@ func validateInputDef(id string, in Input) error {
 		// Allowed (required-with-fallback) but pointless; keep it legal.
 		_ = in.Required
 	}
+	return validateInputHints(in)
+}
+
+// validateInputHints checks the optional UI hints of one input (issue #182).
+//
+// Hints are presentation only — they reach the form and nothing else: no
+// prompt, no run decision, no artifact. They are bounded and scanned anyway:
+// a generated page is a rendering of recipe text, and a label is as good a
+// place as any to look for an attempt to override the engine.
+func validateInputHints(in Input) error {
+	field := func(suffix string) string { return "inputs." + in.Name + "." + suffix }
+
+	if len(in.Label) > MaxInputLabel {
+		return invalid(field("label"), "exceeds %d characters", MaxInputLabel)
+	}
+	if len(in.Placeholder) > MaxInputHint {
+		return invalid(field("placeholder"), "exceeds %d characters", MaxInputHint)
+	}
+	if len(in.Example) > MaxInputHint {
+		return invalid(field("example"), "exceeds %d characters", MaxInputHint)
+	}
+	if len(in.Group) > MaxInputGroup {
+		return invalid(field("group"), "exceeds %d characters", MaxInputGroup)
+	}
+	// multiline asks for a multi-line control, and only a string input has a
+	// meaningful one: a date, an integer and an enum already have a control
+	// that shows its whole value.
+	if in.Multiline && (in.Type != InputTypeString || len(in.Choices) > 0) {
+		return invalid(field("multiline"), "only a string input without choices can be multiline")
+	}
+	for _, hint := range []struct{ field, text string }{
+		{field("label"), in.Label},
+		{field("placeholder"), in.Placeholder},
+		{field("example"), in.Example},
+		{field("group"), in.Group},
+	} {
+		if err := scanInstructionText(hint.field, hint.text); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
