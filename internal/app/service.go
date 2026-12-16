@@ -11,6 +11,8 @@ package app
 import (
 	"context"
 	"time"
+
+	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 )
 
 // Service is the application capability a front end may use.
@@ -348,4 +350,14 @@ type RunDetail struct {
 	PublicationTargets   int
 	PublicationSucceeded int
 	PublicationFailed    int
+
+	// Search records which search providers served the run's discovery: who
+	// answered, whether a fallback did, and whether anything was served stale
+	// or from a cache (issue #187). Nil when the run did not search or was
+	// recorded before provenance existed.
+	//
+	// It is the persisted record itself rather than a view-specific
+	// projection, so both front ends render the same facts without
+	// re-deriving them.
+	Search *discovery.SearchProvenance
 }

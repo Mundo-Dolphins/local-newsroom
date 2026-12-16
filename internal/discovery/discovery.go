@@ -46,6 +46,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/candidate"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/planner"
@@ -332,8 +333,12 @@ func (d *Discovery) executeQueries(ctx context.Context, plan *planner.SearchPlan
 		// Build search request
 		searchReq := d.config.ToSearchRequest(query)
 
-		// Execute search
+		// Execute search, timing it: the elapsed time is provenance an audit
+		// needs, and only the caller can measure what a backend cost this run
+		// (retries and a whole fallback chain included).
+		started := time.Now()
 		resp, err := d.provider.Search(ctx, searchReq)
+		elapsed := time.Since(started)
 
 		if err != nil {
 			// Check for context cancellation
@@ -344,6 +349,7 @@ func (d *Discovery) executeQueries(ctx context.Context, plan *planner.SearchPlan
 					Status:       QueryStatusCancelled,
 					Error:        fmt.Sprintf("context cancelled: %v", ctx.Err()),
 					ProviderName: "unknown",
+					Provenance:   search.Provenance{Attempted: search.AttemptedProvidersOf(err), ElapsedMS: elapsed.Milliseconds()},
 				})
 				break
 			}
@@ -356,6 +362,7 @@ func (d *Discovery) executeQueries(ctx context.Context, plan *planner.SearchPlan
 				ResultsReturned: 0,
 				Error:           err.Error(),
 				ProviderName:    d.getProviderName(),
+				Provenance:      search.Provenance{Attempted: search.AttemptedProvidersOf(err), ElapsedMS: elapsed.Milliseconds()},
 			})
 			continue
 		}
@@ -368,6 +375,7 @@ func (d *Discovery) executeQueries(ctx context.Context, plan *planner.SearchPlan
 				Status:          QueryStatusCancelled,
 				ResultsReturned: len(resp.Results),
 				ProviderName:    d.getProviderName(),
+				Provenance:      search.ProvenanceFrom(resp.ProviderInfo, elapsed),
 			})
 			break
 		}
@@ -381,6 +389,7 @@ func (d *Discovery) executeQueries(ctx context.Context, plan *planner.SearchPlan
 			Results:         resp.Results,
 			ProviderName:    d.getProviderName(),
 			Metadata:        resp.ProviderInfo,
+			Provenance:      search.ProvenanceFrom(resp.ProviderInfo, elapsed),
 		})
 	}
 

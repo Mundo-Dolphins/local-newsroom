@@ -82,6 +82,22 @@ func (a *Aggregate) Unwrap() []error {
 	return errs
 }
 
+// AttemptedProviders reports the backends the chain tried, in order. It
+// satisfies search.AttemptedReader, so a run that could not search at all
+// still records which providers it walked — exactly the case an audit needs.
+func (a *Aggregate) AttemptedProviders() []string {
+	if a == nil || len(a.Failures) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(a.Failures))
+	for _, f := range a.Failures {
+		if f.Backend != "" {
+			out = append(out, f.Backend)
+		}
+	}
+	return out
+}
+
 // IsAggregate reports whether err is (or wraps) an Aggregate.
 func IsAggregate(err error) bool {
 	var agg *Aggregate

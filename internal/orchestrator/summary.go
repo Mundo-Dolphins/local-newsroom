@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/followup"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/runner"
@@ -68,6 +69,16 @@ type Summary struct {
 	// OutputPaths lists the rendered output files, absolute.
 	OutputPaths []string
 
+	// Search is the run's search provenance: which search providers served
+	// the discovery, whether a fallback answered, and whether anything was
+	// served stale (issue #187). Nil when the run did not search (explicit
+	// URLs) or was written before provenance was recorded.
+	//
+	// It is carried on the summary so the run detail views (the TUI and the
+	// web API) can render one provenance line without opening the artifact
+	// themselves.
+	Search *discovery.SearchProvenance
+
 	// WorkspaceDir is the absolute path of the run directory.
 	WorkspaceDir string
 }
@@ -115,6 +126,9 @@ func BuildSummary(store runner.Store, m *run.Manifest) (*Summary, error) {
 	var si sourcesIndex
 	if read(sourcesIndexPath, &si) {
 		s.SourcesAttempted = len(si.Selected)
+		if prov := searchProvenanceSummary(si); prov != nil {
+			s.Search = prov
+		}
 	}
 	var fi fetchIndex
 	if read(fetchIndexPath, &fi) {
@@ -144,6 +158,34 @@ func BuildSummary(store runner.Store, m *run.Manifest) (*Summary, error) {
 		}
 	}
 	return s, nil
+}
+
+// searchProvenanceSummary re-derives the run-level provenance summary from a
+// persisted sources index.
+//
+// The live run computes it from the discovery result; rebuilding it here from
+// the same persisted record means a resumed run, a summary read after the
+// fact, and a run detail view all report the same thing.
+// A run written before provenance was recorded has no entries, which yields
+// nil rather than an empty summary — "no provenance" and "provenance:
+// nothing" are different statements.
+func searchProvenanceSummary(si sourcesIndex) *discovery.SearchProvenance {
+	if len(si.Search) == 0 {
+		return nil
+	}
+	results := make([]discovery.QueryResult, 0, len(si.Search))
+	for _, entry := range si.Search {
+		results = append(results, discovery.QueryResult{
+			QueryIndex:      entry.QueryIndex,
+			QueryText:       entry.Query,
+			Status:          entry.Status,
+			ResultsReturned: entry.ResultsReturned,
+			Provenance:      entry.Provenance,
+		})
+	}
+	res := &discovery.DiscoveryResult{QueryResults: results}
+	sum := res.Provenance()
+	return &sum
 }
 
 // String renders the concise human-facing summary the run command prints.
@@ -181,6 +223,17 @@ func (s Summary) String() string {
 	b.WriteString(" fetched; ")
 	b.WriteString(strconv.Itoa(s.DocumentsExtracted))
 	b.WriteString(" documents extracted\n")
+	if s.Search != nil && len(s.Search.Providers) > 0 {
+		b.WriteString("Search:      ")
+		b.WriteString(strings.Join(s.Search.Providers, " -> "))
+		if s.Search.FallbackQueries > 0 {
+			b.WriteString(" (fallback)")
+		}
+		if s.Search.StaleQueries > 0 {
+			b.WriteString(" (stale)")
+		}
+		b.WriteString("\n")
+	}
 	if s.QualityScore != nil {
 		b.WriteString("Claims:      ")
 		b.WriteString(strconv.Itoa(s.ClaimsSupported))

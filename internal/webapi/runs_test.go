@@ -9,6 +9,7 @@ package webapi
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
@@ -617,5 +619,56 @@ func TestRunDetailNeverServesANilSlice(t *testing.T) {
 		if !strings.Contains(string(body), field) {
 			t.Errorf("body lacks %s:\n%s", field, body)
 		}
+	}
+}
+
+// TestRunDetailServesSearchProvenance keeps the run detail's search
+// provenance in the payload: a client can show who served a run's discovery
+// without opening the artifact.
+func TestRunDetailServesSearchProvenance(t *testing.T) {
+	svc := runService()
+	svc.runDetail.Search = &discovery.SearchProvenance{
+		Providers:       []string{"searxng"},
+		Attempted:       []string{"scrapping-service", "searxng"},
+		Queries:         3,
+		FallbackQueries: 1,
+		StaleQueries:    1,
+		CachedQueries:   1,
+		ElapsedMS:       1200,
+	}
+	srv := newServer(t, svc)
+
+	_, body := get(t, srv, "/api/v1/runs/"+svc.startID)
+
+	// Decode rather than match text: the payload is indented for humans, and
+	// the contract is the field, not the whitespace around it.
+	var payload struct {
+		Search *discovery.SearchProvenance `json:"search_provenance"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decoding the payload: %v", err)
+	}
+	if payload.Search == nil {
+		t.Fatalf("search_provenance is missing:\n%s", body)
+	}
+	if len(payload.Search.Providers) != 1 || payload.Search.Providers[0] != "searxng" {
+		t.Errorf("providers = %v", payload.Search.Providers)
+	}
+	if payload.Search.FallbackQueries != 1 || payload.Search.StaleQueries != 1 {
+		t.Errorf("summary = %+v, want the fallback and the stale query counted", payload.Search)
+	}
+	if payload.Search.ElapsedMS != 1200 {
+		t.Errorf("elapsed_ms = %d", payload.Search.ElapsedMS)
+	}
+}
+
+// A run that did not search omits the field entirely rather than serving an
+// empty object that reads as "search reported nothing".
+func TestRunDetailOmitsSearchProvenanceWhenTheRunDidNotSearch(t *testing.T) {
+	srv := newServer(t, runService())
+
+	_, body := get(t, srv, "/api/v1/runs/"+runService().startID)
+	if strings.Contains(string(body), "search_provenance") {
+		t.Errorf("body carries search_provenance for a run that did not search:\n%s", body)
 	}
 }

@@ -755,6 +755,7 @@ func (a *App) manifestToDetail(m *run.Manifest) (RunDetail, error) {
 		d.QualityScore = s.QualityScore
 		d.FinalCheck = s.FinalCheck
 		d.Findings = s.Findings
+		d.Search = s.Search
 	}
 
 	// Publication (v0.6): the manifest's summary of the run's publication

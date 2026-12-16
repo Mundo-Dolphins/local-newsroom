@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 )
 
 // Styles shared by every screen. Adaptive colors keep the TUI readable on
@@ -849,6 +851,9 @@ func (m Model) renderSummary() string {
 	if d.Documents > 0 {
 		parts = append(parts, fmt.Sprintf("%d documents", d.Documents))
 	}
+	if line := searchProvenanceLine(d.Search); line != "" {
+		parts = append(parts, line)
+	}
 	if d.ClaimsTotal > 0 {
 		p := fmt.Sprintf("claims %d (%d supported)", d.ClaimsTotal, d.ClaimsSupported)
 		if d.ClaimsUnresolved > 0 {
@@ -880,6 +885,29 @@ func (m Model) renderSummary() string {
 		return ""
 	}
 	return "  summary: " + strings.Join(parts, " · ")
+}
+
+// searchProvenanceLine renders one line of the run's search provenance for
+// the run detail summary.
+//
+// It is deliberately short and reads like the rest of the summary: the
+// provider that answered, and — only when it matters — that a fallback did or
+// that the answers were stale. A run that searched normally says "search
+// searxng"; nothing else is noise.
+func searchProvenanceLine(p *discovery.SearchProvenance) string {
+	if p == nil || len(p.Providers) == 0 {
+		return ""
+	}
+	line := "search " + strings.Join(p.Providers, " -> ")
+	switch {
+	case p.FallbackQueries > 0 && p.StaleQueries > 0:
+		line += fmt.Sprintf(" (fallback, %d stale)", p.StaleQueries)
+	case p.FallbackQueries > 0:
+		line += " (fallback)"
+	case p.StaleQueries > 0:
+		line += fmt.Sprintf(" (%d stale)", p.StaleQueries)
+	}
+	return line
 }
 
 // renderLong renders a possibly long line: truncated by default, wrapped

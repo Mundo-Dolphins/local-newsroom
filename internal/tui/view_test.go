@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbletea"
+
+	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 )
 
 // ---------------------------------------------------------------------------
@@ -472,3 +474,33 @@ func TestClearScreenCmd(t *testing.T) {
 // finishRunForTest is a test alias (finishRun is a method with a value
 // receiver, so it is called directly in tests through this wrapper).
 func finishRunForTest(m Model, id string) tea.Cmd { return m.finishRun(id) }
+
+// The run detail's summary line reports which search provider served the run,
+// and only mentions a fallback or staleness when it happened.
+func TestSearchProvenanceLine(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prov *discovery.SearchProvenance
+		want string
+	}{
+		"no provenance":   {nil, ""},
+		"no providers":    {&discovery.SearchProvenance{Queries: 2}, ""},
+		"straightforward": {&discovery.SearchProvenance{Providers: []string{"searxng"}}, "search searxng"},
+		"chain":           {&discovery.SearchProvenance{Providers: []string{"scrapping-service", "searxng"}}, "search scrapping-service -> searxng"},
+		"fallback": {
+			&discovery.SearchProvenance{Providers: []string{"searxng"}, FallbackQueries: 1},
+			"search searxng (fallback)",
+		},
+		"stale": {
+			&discovery.SearchProvenance{Providers: []string{"searxng"}, StaleQueries: 2},
+			"search searxng (2 stale)",
+		},
+		"both": {
+			&discovery.SearchProvenance{Providers: []string{"searxng"}, FallbackQueries: 1, StaleQueries: 1},
+			"search searxng (fallback, 1 stale)",
+		},
+	} {
+		if got := searchProvenanceLine(tc.prov); got != tc.want {
+			t.Errorf("%s: searchProvenanceLine() = %q, want %q", name, got, tc.want)
+		}
+	}
+}

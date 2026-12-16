@@ -80,7 +80,140 @@ type QueryResult struct {
 	ProviderName string `json:"provider_name,omitempty"`
 
 	// Metadata contains additional information about the query execution.
+	// It is the provider's raw diagnostic map; Provenance is the same
+	// exchange read into the shared vocabulary run artifacts persist.
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Provenance records which search backend served this query, what else
+	// was tried, and whether the answer is cached or stale (issue #187).
+	//
+	// It is derived from Metadata but not redundant with it: the map is a
+	// provider-specific bag of strings, while this is the record every
+	// consumer audits, so the two can never drift apart silently.
+	Provenance search.Provenance `json:"provenance"`
+}
+
+// QueryProvenance is one query's search provenance, shaped for persistence
+// and rendering.
+//
+// It is what a run workspace records about the search half of a discovery:
+// who answered, what was tried, whether the answer was cached or stale, and
+// how long it took. Raw results are deliberately absent — a run must stay a
+// small, reviewable document, and the search results it selected are already
+// persisted as candidates.
+type QueryProvenance struct {
+	// QueryIndex is the 0-based index of the query in the plan.
+	QueryIndex int `json:"query_index"`
+
+	// Query is the search text that was executed.
+	Query string `json:"query"`
+
+	// Status is the outcome of the query.
+	Status QueryStatus `json:"status"`
+
+	// ResultsReturned is how many results the query reported.
+	ResultsReturned int `json:"results_returned"`
+
+	// Provenance is the exchange record (provider, attempts, cache state,
+	// warnings, elapsed time). Its fields are promoted into the JSON object.
+	search.Provenance
+}
+
+// QueryProvenances returns the provenance of every executed query, in query
+// order.
+//
+// Failed and cancelled queries are included: "the first backend was down and
+// the second answered" is exactly the fact an audit needs, and it is only
+// visible on the queries that did not succeed.
+func (r *DiscoveryResult) QueryProvenances() []QueryProvenance {
+	if r == nil || len(r.QueryResults) == 0 {
+		return nil
+	}
+	out := make([]QueryProvenance, 0, len(r.QueryResults))
+	for _, q := range r.QueryResults {
+		out = append(out, QueryProvenance{
+			QueryIndex:      q.QueryIndex,
+			Query:           q.QueryText,
+			Status:          q.Status,
+			ResultsReturned: q.ResultsReturned,
+			Provenance:      q.Provenance,
+		})
+	}
+	return out
+}
+
+// SearchProvenance is the run-level summary of a discovery's search
+// provenance: which providers served it, whether any of them was a fallback,
+// and whether anything was served stale or from a cache.
+//
+// It aggregates the per-query records so a run summary or a run detail view
+// can state the outcome in one line without walking every query.
+type SearchProvenance struct {
+	// Providers lists the providers that answered, in order of first use.
+	Providers []string `json:"providers,omitempty"`
+
+	// Attempted lists every provider tried across the discovery.
+	Attempted []string `json:"attempted,omitempty"`
+
+	// Queries is the number of queries that were executed.
+	Queries int `json:"queries"`
+
+	// FallbackQueries is the number served by a provider that was not first
+	// in the chain.
+	FallbackQueries int `json:"fallback_queries,omitempty"`
+
+	// StaleQueries is the number served from a stale cache.
+	StaleQueries int `json:"stale_queries,omitempty"`
+
+	// CachedQueries is the number served from a cache.
+	CachedQueries int `json:"cached_queries,omitempty"`
+
+	// Warnings are the distinct provider warnings reported across queries.
+	Warnings []string `json:"warnings,omitempty"`
+
+	// ElapsedMS is the total time spent in search.
+	ElapsedMS int64 `json:"elapsed_ms"`
+}
+
+// Provenance aggregates the per-query provenance into the run-level summary.
+func (r *DiscoveryResult) Provenance() SearchProvenance {
+	if r == nil {
+		return SearchProvenance{}
+	}
+	sum := SearchProvenance{Queries: len(r.QueryResults)}
+	seenProvider := map[string]bool{}
+	seenAttempted := map[string]bool{}
+	seenWarning := map[string]bool{}
+	for _, q := range r.QueryResults {
+		p := q.Provenance
+		sum.ElapsedMS += p.ElapsedMS
+		if p.Provider != "" && !seenProvider[p.Provider] {
+			seenProvider[p.Provider] = true
+			sum.Providers = append(sum.Providers, p.Provider)
+		}
+		for _, name := range p.Attempted {
+			if !seenAttempted[name] {
+				seenAttempted[name] = true
+				sum.Attempted = append(sum.Attempted, name)
+			}
+		}
+		if p.Fallback {
+			sum.FallbackQueries++
+		}
+		if p.Stale {
+			sum.StaleQueries++
+		}
+		if p.FromCache {
+			sum.CachedQueries++
+		}
+		for _, w := range p.Warnings {
+			if !seenWarning[w] {
+				seenWarning[w] = true
+				sum.Warnings = append(sum.Warnings, w)
+			}
+		}
+	}
+	return sum
 }
 
 // QueryStatus represents the status of a query execution.
