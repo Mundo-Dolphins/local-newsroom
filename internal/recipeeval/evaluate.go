@@ -93,11 +93,14 @@ type Report struct {
 }
 
 // StableID content-addresses the report (identical outcomes produce
-// identical IDs — deterministic and regression-friendly).
+// identical IDs — deterministic and regression-friendly). Only editorial
+// outcomes are hashed: wall-clock measurements (durations, stamps) vary
+// between identical runs, and PersistReport names files by this ID, so
+// including them would both break determinism and duplicate reports.
 func (r *Report) StableID() string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%d", r.Passed, r.Failed, r.Total)))
 	for _, c := range r.Cases {
-		line := fmt.Sprintf("%s\x00%v\x00%d", c.CaseID, c.Passed, c.DurationMs)
+		line := fmt.Sprintf("%s\x00%v", c.CaseID, c.Passed)
 		for _, f := range c.Findings {
 			line += "\x00" + f.Code + f.Ref + f.Message
 		}

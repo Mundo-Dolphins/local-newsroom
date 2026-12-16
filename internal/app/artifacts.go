@@ -105,6 +105,7 @@ func (a *App) RunArtifacts(id string) ([]RunArtifactInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.ensureReviewBundle(m)
 	dir, err := a.store.RunDir(m.ID)
 	if err != nil {
 		return nil, err
@@ -137,6 +138,7 @@ func (a *App) RunArtifact(id, kind string) (RunArtifact, error) {
 	if err != nil {
 		return RunArtifact{}, err
 	}
+	a.ensureReviewBundle(m)
 	dir, err := a.store.RunDir(m.ID)
 	if err != nil {
 		return RunArtifact{}, err
@@ -161,6 +163,33 @@ func viewableArtifact(kind string) (ViewableArtifact, bool) {
 		}
 	}
 	return ViewableArtifact{}, false
+}
+
+// ensureReviewBundle attaches the review bundle of a finished run whose
+// review.md is not on disk yet.
+//
+// The pipeline persists a run's terminal status inside its work, while the
+// session attaches the bundle afterwards (App.attachReviewBundle runs once the
+// work returns). A client that observes "succeeded" can therefore arrive
+// before the file exists — the same window App.Review already heals by
+// building and saving the bundle on demand. The artifact view must agree with
+// it: a run the reviewer can read must never show an empty review kind.
+//
+// An existing review.md is never touched here — not even a symlink planted
+// where one should be: the confinement checks in runFilePath stay the only
+// gate on what a kind resolves to.
+func (a *App) ensureReviewBundle(m *run.Manifest) {
+	if !m.Status.Terminal() {
+		return
+	}
+	dir, err := a.store.RunDir(m.ID)
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(dir, run.ReviewFileName)); err == nil {
+		return
+	}
+	a.attachReviewBundle(m.ID)
 }
 
 // loadRun loads a manifest by ID, translating the workspace's own error.
