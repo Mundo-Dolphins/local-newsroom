@@ -226,6 +226,13 @@ func serveHandler(session *tuiApp, token string, hosts webapi.HostPolicy) (http.
 		sources = &appSourceImporter{app: session.App}
 	}
 	webapi.MountSources(mux, session.App, newWebPublication(session), sources)
+	// The review surface's callback route answers a button press from a run
+	// message (issue #250). It is mounted only when a surface is configured:
+	// a newsroom with no Telegram answers 501 rather than offering a route
+	// that refuses every callback.
+	if n := session.Notifier(); n != nil {
+		webapi.MountCallback(mux, session.App, n)
+	}
 	// The SPA is the fallback: deep links, refreshes and unknown client-side
 	// routes all render the app. "/" is the least specific pattern Go's mux
 	// knows, so every API route keeps precedence over it.

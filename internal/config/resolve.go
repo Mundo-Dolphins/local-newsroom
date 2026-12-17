@@ -96,6 +96,15 @@ const (
 	SettingTone                 = "defaults.tone"
 	SettingServerAddr           = "server.addr"
 	SettingServerToken          = "server.token"
+
+	// Notify settings configure the Telegram review surface (issue #250).
+	SettingNotifyEnabled = "notify.enabled"
+	// #nosec G101 -- setting-name constant, not a credential value
+	SettingNotifyBotToken    = "notify.bot_token"
+	SettingNotifyChatID      = "notify.chat_id"
+	SettingNotifyBaseURL     = "notify.base_url"
+	SettingNotifyTimeout     = "notify.timeout"
+	SettingNotifyCallbackTTL = "notify.callback_ttl_days"
 )
 
 // Setting classifies one configuration value: its canonical name, the
@@ -950,6 +959,63 @@ var Settings = []Setting{
 		kind:     kindString,
 		validate: validateAny,
 		file:     func(f File) (string, bool) { return apiKeyEnv(f.Server.Token) },
+	},
+	{
+		// The review surface is off until it is turned on: a newsroom that has
+		// never heard of Telegram must not start messaging an operator because
+		// a config file grew a section.
+		Name:     SettingNotifyEnabled,
+		EnvVar:   "NEWSROOM_NOTIFY_ENABLED",
+		Default:  "false",
+		kind:     kindBool,
+		validate: validateBool,
+		file:     func(f File) (string, bool) { return bstr(f.Notify.Enabled) },
+	},
+	{
+		// The bot token is the credential that lets the newsroom talk to
+		// Telegram. It is a secret: the resolved value is redacted everywhere
+		// it is reported, and the config file may only name an environment
+		// variable.
+		Name:     SettingNotifyBotToken,
+		EnvVar:   "NEWSROOM_TELEGRAM_BOT_TOKEN",
+		Secret:   true,
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return apiKeyEnv(f.Notify.BotToken) },
+	},
+	{
+		// The chat is marked a secret for the same reason the token is: it is
+		// an operator-private conversation, and a config file is copied,
+		// committed and screenshared. It is not a credential, and treating it
+		// as one costs nothing.
+		Name:     SettingNotifyChatID,
+		EnvVar:   "NEWSROOM_TELEGRAM_CHAT_ID",
+		Secret:   true,
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return apiKeyEnv(f.Notify.ChatID) },
+	},
+	{
+		Name:     SettingNotifyBaseURL,
+		EnvVar:   "NEWSROOM_NOTIFY_BASE_URL",
+		Default:  "https://api.telegram.org",
+		kind:     kindString,
+		validate: validateURL,
+		file:     func(f File) (string, bool) { return str(f.Notify.BaseURL) },
+	},
+	{
+		Name:     SettingNotifyTimeout,
+		EnvVar:   "NEWSROOM_NOTIFY_TIMEOUT",
+		kind:     kindFloat,
+		validate: validateSeconds,
+		file:     func(f File) (string, bool) { return fnum(f.Notify.Timeout) },
+	},
+	{
+		Name:     SettingNotifyCallbackTTL,
+		EnvVar:   "NEWSROOM_NOTIFY_CALLBACK_TTL_DAYS",
+		kind:     kindFloat,
+		validate: validateFloatRange(0, 30, "days"),
+		file:     func(f File) (string, bool) { return fnum(f.Notify.CallbackTTLDays) },
 	},
 }
 

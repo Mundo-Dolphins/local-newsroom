@@ -333,3 +333,32 @@ defaults:
 #   addr: 127.0.0.1:8787        # or: NEWSROOM_SERVER_ADDR
 #   token:                      # required for remote binds; env reference only
 #     env: NEWSROOM_WEB_TOKEN
+
+# ---------------------------------------------------------------------------
+# Notify: the remote review surface (v0.10, issue #250). One message per
+# finished run — topic, recipe, verdict, the deterministic findings and the
+# article text — with buttons that map to the API endpoints that already
+# exist. It is for reviewing a run from somewhere other than the LAN the
+# newsroom lives on.
+#
+# The newsroom does not publish. This surface approves nothing and posts
+# nothing: approving a run marks it approved, and another service reads the
+# approved artifact from this newsroom's API and publishes it with its own
+# checks. There is no publication credential here and the parser refuses one.
+#
+# Both values are ENVIRONMENT REFERENCES AND NOTHING ELSE. A literal is
+# refused by `config validate`, and the refusal names the setting rather than
+# the Go type. There is no flag for any of these keys: a flag value is
+# visible in the process list.
+#
+#   newsroom notify test     send one message, run no pipeline
+# ---------------------------------------------------------------------------
+# notify:
+#   enabled: false                   # or: NEWSROOM_NOTIFY_ENABLED
+#   bot_token:                       # or: NEWSROOM_TELEGRAM_BOT_TOKEN
+#     env: NEWSROOM_TELEGRAM_BOT_TOKEN
+#   chat_id:                         # or: NEWSROOM_TELEGRAM_CHAT_ID
+#     env: NEWSROOM_TELEGRAM_CHAT_ID
+#   base_url: https://api.telegram.org   # or: NEWSROOM_NOTIFY_BASE_URL
+#   timeout: 15                      # seconds, 0..86400; or: NEWSROOM_NOTIFY_TIMEOUT
+#   callback_ttl_days: 2             # days, 0..30; or: NEWSROOM_NOTIFY_CALLBACK_TTL_DAYS

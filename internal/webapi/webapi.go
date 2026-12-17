@@ -241,6 +241,9 @@ type server struct {
 	// sources is the archive-import surface, nil when this server has no
 	// archive to import into.
 	sources SourceImporter
+	// notify answers the review surface's button presses (issue #250), nil
+	// when this newsroom never configured one.
+	notify CallbackResponder
 	// sseInterval is how often the event stream re-reads a run's manifest.
 	sseInterval time.Duration
 	// streams holds one slot per open event stream, bounding how many a

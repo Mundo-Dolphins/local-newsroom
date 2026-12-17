@@ -272,6 +272,7 @@ func doRunResume(ctx context.Context, cmd *cobra.Command, id run.RunID) error {
 	if res != nil && res.Manifest != nil {
 		printRunSummary(plan.Store, res.Manifest)
 		writeReviewBundle(plan.Store, res.Manifest)
+		notifyFinished(ctx, plan.Store, res.Manifest.ID, reviewWarnf)
 	}
 	return userFacingRunError(res, err)
 }
@@ -319,6 +320,11 @@ func doRunNew(ctx context.Context, cmd *cobra.Command) error {
 	}
 	printRunSummary(plan.Store, res.Manifest)
 	writeReviewBundle(plan.Store, res.Manifest)
+	// The review surface reports the same finished run the review bundle does,
+	// from the same manifest. It is called after the record is on disk so the
+	// message describes what the workspace says rather than what the run
+	// returned.
+	notifyFinished(ctx, plan.Store, res.Manifest.ID, reviewWarnf)
 	return userFacingRunError(res, err)
 }
 
