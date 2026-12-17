@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"time"
 
@@ -42,6 +43,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/entitymemory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/followup"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/planner"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
@@ -308,6 +310,12 @@ type Config struct {
 	// layer after the run finishes, including on failure and cancellation).
 	// Nil when no memory service was created.
 	MemoryClose func() error
+
+	// LLM is the model layer's answer record (issue #246). Nil when the run
+	// talks to a single endpoint with no rotation, which has nothing to
+	// report: the manifest's model section already says where the text came
+	// from.
+	LLM llm.AnswerRecorder
 }
 
 // Orchestrator executes end-to-end editorial runs.
@@ -433,7 +441,58 @@ func (o *Orchestrator) Run(ctx context.Context, m *run.Manifest, resume bool) (*
 	if r == nil {
 		return nil, err
 	}
+	o.recordLLMProvenance(r.Manifest)
 	return &Result{RunID: r.RunID, RunDir: r.RunDir, Manifest: r.Manifest, Status: r.Status, Err: err}, err
+}
+
+// recordLLMProvenance writes the model layer's answer record into the run
+// manifest (issue #246).
+//
+// It hangs off the two entry points that execute a run, which is why the
+// command layer and the TUI both get the record without either of them having
+// to know a rotation exists. A failure to record is reported but never fails
+// the run: the article was written, and losing it because a diagnostic could
+// not be persisted would be the wrong trade.
+func (o *Orchestrator) recordLLMProvenance(m *run.Manifest) {
+	if m == nil || o.cfg.LLM == nil {
+		return
+	}
+	answer, ok := o.cfg.LLM.Answer()
+	if !ok {
+		return
+	}
+
+	provenance := run.LLMProvenance{
+		Provider:   answer.Provider,
+		Model:      answer.Model,
+		DurationMS: answer.Duration.Milliseconds(),
+		Attempts:   make([]run.LLMAttempt, 0, len(answer.Attempts)),
+	}
+	seen := make(map[string]bool, len(answer.Attempts))
+	for _, a := range answer.Attempts {
+		outcome := run.LLMAttemptAnswered
+		switch {
+		case a.Skipped != "":
+			outcome = run.LLMAttemptParked
+		case a.Err != nil:
+			outcome = run.LLMAttemptFailed
+		}
+		provenance.Attempts = append(provenance.Attempts, run.LLMAttempt{
+			Provider:   a.Provider,
+			Outcome:    outcome,
+			DurationMS: a.Duration.Milliseconds(),
+		})
+		seen[a.Provider] = true
+	}
+	// The first endpoint tried is the one the run was configured with; an
+	// answer from anywhere else means a fallback served the run.
+	if len(provenance.Attempts) > 0 && provenance.Attempts[0].Provider != answer.Provider {
+		provenance.Fallback = true
+	}
+
+	if err := m.RecordLLMProvenance(provenance, o.cfg.Clock().UTC()); err != nil {
+		fmt.Fprintf(os.Stderr, "newsroom: recording llm provenance: %v\n", err)
+	}
 }
 
 // ResumeID resumes an existing run by ID: it verifies the persisted manifest
@@ -449,6 +508,7 @@ func (o *Orchestrator) ResumeID(ctx context.Context, id run.RunID) (*Result, err
 	if r == nil {
 		return nil, err
 	}
+	o.recordLLMProvenance(r.Manifest)
 	return &Result{RunID: r.RunID, RunDir: r.RunDir, Manifest: r.Manifest, Status: r.Status, Err: err}, err
 }
 

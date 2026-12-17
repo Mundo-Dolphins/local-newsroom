@@ -24,9 +24,11 @@
 package tests
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,6 +92,13 @@ func (v *v7Env) runArgsMemory(topic string) []string {
 // execMemory runs the binary with editorial memory enabled and the LLM
 // settings pointed at the offline fakes (env, for commands without flags,
 // e.g. `feedback --classify`).
+//
+// It returns standard output only. Several callers parse the result as JSON,
+// and the model layer now writes an operational line per completion to
+// standard error, so merging the two streams (as cmd.CombinedOutput does)
+// would make a perfectly good report unparsable. The diagnostic stream is
+// still surfaced: it is attached to the error when the command fails, which
+// is the case where a caller wants to read it.
 func (v *v7Env) execMemory(args ...string) (string, error) {
 	v.t.Helper()
 	cmd := exec.Command(v.binary, args...)
@@ -100,8 +109,16 @@ func (v *v7Env) execMemory(args ...string) (string, error) {
 		"OMLX_BASE_URL="+v.llmURL,
 		"OMLX_MODEL="+bFakeModel,
 	)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err != nil {
+		return stdout.String(), fmt.Errorf("%w: %s", err, stderr.String())
+	}
+	return stdout.String(), nil
 }
 
 // memoryCLI runs `newsroom memory ...` against the fixture database.

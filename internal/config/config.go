@@ -132,6 +132,116 @@ type LLMSection struct {
 	APIKey *APIKey `yaml:"api_key"`
 	// Timeout is the request timeout in seconds.
 	Timeout *float64 `yaml:"timeout"`
+	// Providers is the ordered rotation (issue #246): the endpoints tried in
+	// order until one answers. When absent, the rotation is the single
+	// endpoint described by BaseURL and Model above, which keeps every
+	// configuration written before this list existed working unchanged.
+	//
+	// A config file may not set both: an operator who sets BaseURL and then
+	// adds a Providers list would otherwise have a model that is silently
+	// ignored, which is the kind of thing that is only discovered when a run
+	// produces the wrong text.
+	Providers []LLMProvider `yaml:"providers"`
+	// ParkMinutes is how long an endpoint is skipped after repeated failures.
+	// Zero or absent means the default (30).
+	ParkMinutes *float64 `yaml:"park_minutes"`
+	// ParkAfter is how many consecutive availability failures park an endpoint.
+	// Absent means the default (2).
+	ParkAfter *int `yaml:"park_after_failures"`
+}
+
+// LLMProvider configures one endpoint in the llm.providers rotation.
+//
+// It carries the same four fields the single-endpoint configuration already
+// had, so adding an endpoint is a matter of appending an entry rather than
+// learning a new vocabulary.
+type LLMProvider struct {
+	// Name identifies the endpoint in logs, in the run manifest and in the
+	// parked list. It must be unique within the list.
+	Name string `yaml:"name"`
+	// BaseURL is the OpenAI-compatible endpoint.
+	BaseURL string `yaml:"base_url"`
+	// Model is the model this endpoint serves.
+	Model string `yaml:"model"`
+	// APIKey references the environment variable holding the key. As
+	// everywhere else in this package, a literal credential is rejected at
+	// parse time.
+	APIKey *APIKey `yaml:"api_key"`
+	// Timeout is the request timeout in seconds. Absent means the section-level
+	// timeout, which is the value an operator already tuned.
+	Timeout *float64 `yaml:"timeout"`
+	// Quota429MeansExhausted says a 429 from this endpoint means "the daily
+	// quota is spent" rather than "slow down", so the endpoint is parked until
+	// the quota resets instead of for the ordinary park. OpenRouter's daily
+	// credit limit answers 429 and will not recover for hours; a burst limit
+	// answers 429 and recovers in seconds. The difference has to be declared
+	// per endpoint because the same status code means two different things.
+	Quota429MeansExhausted *bool `yaml:"quota_429_means_exhausted"`
+}
+
+// Validate checks the structural rules of the rotation that a per-setting
+// validator cannot express: the list is ordered, its names are keys, and an
+// endpoint without a name or a URL cannot be called.
+func (s LLMSection) Validate() error {
+	if len(s.Providers) == 0 {
+		return nil
+	}
+
+	var errs []error
+	seen := make(map[string]bool, len(s.Providers))
+	for i, p := range s.Providers {
+		where := fmt.Sprintf("llm.providers[%d]", i)
+
+		switch {
+		case p.Name == "":
+			errs = append(errs, fmt.Errorf("%s: every provider needs a name; names identify a provider in the run manifest and in the parked list", where))
+		case seen[p.Name]:
+			errs = append(errs, fmt.Errorf("%s: repeats the provider %q; names must be unique because a park is recorded under the name", where, p.Name))
+		}
+		seen[p.Name] = true
+
+		if p.BaseURL == "" {
+			errs = append(errs, fmt.Errorf("%s: base_url is required", where))
+		}
+		if p.Model == "" {
+			errs = append(errs, fmt.Errorf("%s: model is required; an endpoint only serves the model it serves", where))
+		}
+		if p.Timeout != nil && *p.Timeout <= 0 {
+			errs = append(errs, fmt.Errorf("%s: timeout must be positive", where))
+		}
+	}
+
+	// The section-level endpoint and the list are two ways of saying the same
+	// thing. Accepting both would leave one of them silently ignored.
+	if s.BaseURL != nil || s.Model != nil || s.APIKey != nil || s.Timeout != nil {
+		errs = append(errs, errors.New("llm.providers is set, so llm.base_url, llm.model, llm.api_key and llm.timeout are ignored; move them into the list"))
+	}
+
+	if s.ParkMinutes != nil && *s.ParkMinutes < 0 {
+		errs = append(errs, errors.New("llm.park_minutes must not be negative"))
+	}
+	if s.ParkAfter != nil && *s.ParkAfter < 1 {
+		errs = append(errs, errors.New("llm.park_after_failures must be at least 1"))
+	}
+	return errors.Join(errs...)
+}
+
+// llmProviderSummaries renders the rotation for `newsroom config show` as one
+// compact descriptor per endpoint, in order.
+//
+// The credential is deliberately absent. The environment variable that holds
+// it is not a secret, but the summary is copied into shell histories and CI
+// logs, and the useful question it answers — "what is the order, and where
+// does each one live?" — does not need it.
+func llmProviderSummaries(providers []LLMProvider) (string, bool) {
+	if len(providers) == 0 {
+		return "", false
+	}
+	out := make([]string, 0, len(providers))
+	for _, p := range providers {
+		out = append(out, fmt.Sprintf("%s=%s,%s", p.Name, p.BaseURL, p.Model))
+	}
+	return strings.Join(out, ListSeparator), true
 }
 
 // SearchSection configures search discovery (v0.10: provider-selectable).
@@ -582,6 +692,13 @@ func (f File) Validate() error {
 			errs = append(errs, fmt.Errorf("%s: %w", s.Name, err))
 		}
 	}
+
+	// Structural rules that a per-setting validator cannot express: the LLM
+	// rotation is an ordered list whose entries reference each other.
+	if err := f.LLM.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+
 	return errors.Join(errs...)
 }
 

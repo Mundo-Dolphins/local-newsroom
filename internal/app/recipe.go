@@ -249,7 +249,7 @@ func recipeWriterInstructions(res *recipes.Resolved) string {
 // buildContentPlanner builds the content planner for a recipe run (nil for
 // standard runs). The planner turns the recipe's blueprint into the
 // deterministic content plan with per-unit claim traceability.
-func buildContentPlanner(llm *llm.OpenAICompatClient, model string, res *recipes.Resolved) (contentplan.Service, error) {
+func buildContentPlanner(llm llm.Client, model string, res *recipes.Resolved) (contentplan.Service, error) {
 	if res == nil {
 		return nil, nil
 	}

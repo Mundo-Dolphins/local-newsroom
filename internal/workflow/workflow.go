@@ -20,6 +20,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor/html"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/fetcher"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
+	llmfactory "github.com/Mundo-Dolphins/local-newsroom/internal/llm/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/planner"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
@@ -64,6 +65,20 @@ type Config struct {
 
 	// LLMTimeout is the timeout for LLM requests in seconds.
 	LLMTimeout float64
+
+	// LLMProviders is the ordered rotation of LLM endpoints to try (issue
+	// #246). When empty, the workflow falls back to the single endpoint
+	// described by LLMBaseURL, LLMModel and LLMAPIKey, which is what every
+	// caller that predates the rotation supplies.
+	LLMProviders []llm.Provider
+
+	// LLMPark is how long an endpoint is skipped after repeated availability
+	// failures. Zero means the llm package default.
+	LLMPark time.Duration
+
+	// LLMParkAfter is how many consecutive availability failures park an
+	// endpoint. Zero means the llm package default.
+	LLMParkAfter int
 
 	// FetchTimeout is the timeout for HTTP fetch requests in seconds.
 	FetchTimeout float64
@@ -495,12 +510,6 @@ func (w *Workflow) continueFromFetches(ctx context.Context, explicitSuccesses []
 	}
 
 	// Step: Generate dossier using the Researcher
-	// Build LLM client
-	llmBaseURL := w.config.LLMBaseURL
-	if llmBaseURL == "" {
-		llmBaseURL = os.Getenv("OMLX_BASE_URL")
-	}
-
 	llmModel := w.config.LLMModel
 	if llmModel == "" {
 		llmModel = os.Getenv("OMLX_MODEL")
@@ -508,43 +517,15 @@ func (w *Workflow) continueFromFetches(ctx context.Context, explicitSuccesses []
 
 	// If no model is configured, use a sensible default
 	if llmModel == "" {
-		llmModel = "llama3.1:8b" // Common default for oMLX
-	}
-
-	// Set LLM timeout
-	llmTimeout := 0.0
-	if w.config.LLMTimeout > 0 {
-		llmTimeout = w.config.LLMTimeout
-	}
-
-	// If no base URL is configured, try localhost first
-	if llmBaseURL == "" {
-		// Check for OMLX_BASE_URL env var first
-		if val := os.Getenv("OMLX_BASE_URL"); val != "" {
-			llmBaseURL = val
-		}
-	}
-
-	// Get API key from flag or environment
-	llmAPIKey := w.config.LLMAPIKey
-	if llmAPIKey == "" {
-		llmAPIKey = os.Getenv("OMLX_API_KEY")
+		llmModel = DefaultLLMModel
 	}
 
 	// Set up LLM client
-	var llmClient llm.Client
-	if llmBaseURL != "" {
-		llmClient = llm.NewClient(llm.Config{
-			BaseURL: llmBaseURL,
-			Model:   llmModel,
-			APIKey:  llmAPIKey,
-			Timeout: defaultDuration(llmTimeout),
-		})
-	} else {
-		// Return error if no LLM endpoint is configured
+	llmClient, err := w.buildLLMClient()
+	if err != nil {
 		return &ResearchFailure{
 			Type:    "llm_config",
-			Message: "No LLM endpoint configured. Set OMLX_BASE_URL environment variable or use --llm-base-url flag",
+			Message: err.Error(),
 		}
 	}
 
@@ -619,18 +600,12 @@ func (w *Workflow) buildDiscoveryServiceFromConfig() (*discovery.Discovery, erro
 	}
 
 	// Build LLM client for planner
-	llmBaseURL, llmModel, llmAPIKey := w.getLLMConfig()
+	_, llmModel, _ := w.getLLMConfig()
 
-	if llmBaseURL == "" {
-		return nil, errors.New("no LLM endpoint configured. Set OMLX_BASE_URL or use --llm-base-url")
+	llmClient, err := w.buildLLMClient()
+	if err != nil {
+		return nil, err
 	}
-
-	llmClient := llm.NewClient(llm.Config{
-		BaseURL: llmBaseURL,
-		Model:   llmModel,
-		APIKey:  llmAPIKey,
-		Timeout: 120 * time.Second,
-	})
 
 	// Build planner
 	plannerConfig := planner.Config{
@@ -848,6 +823,44 @@ func (w *Workflow) getLLMConfig() (string, string, string) {
 	}
 
 	return baseURL, model, apiKey
+}
+
+// buildLLMClient builds the client the researcher and the planner talk to.
+//
+// Both used to assemble llm.Config by hand from the same four values, which
+// meant the default timeout and the "nothing is configured" message were
+// written twice. They go through the factory now, so a workflow with a
+// rotation behaves like the run stack with one.
+func (w *Workflow) buildLLMClient() (llm.Client, error) {
+	settings := llmfactory.Settings{
+		Park:      w.config.LLMPark,
+		ParkAfter: w.config.LLMParkAfter,
+		// The workflow writes its operational warnings to standard error
+		// throughout, so the rotation reports here rather than somewhere the
+		// rest of the package does not look.
+		Logf: func(format string, args ...any) { fmt.Fprintf(os.Stderr, format, args...) },
+	}
+
+	if len(w.config.LLMProviders) > 0 {
+		settings.Providers = append(settings.Providers, w.config.LLMProviders...)
+	} else {
+		baseURL, model, apiKey := w.getLLMConfig()
+		if baseURL == "" {
+			return nil, errors.New("no LLM endpoint configured. Set OMLX_BASE_URL or use --llm-base-url")
+		}
+		if model == "" {
+			model = DefaultLLMModel
+		}
+		settings.Providers = append(settings.Providers, llm.Provider{
+			Name:    llmfactory.ProviderNameFor(baseURL),
+			BaseURL: baseURL,
+			Model:   model,
+			APIKey:  apiKey,
+			Timeout: defaultDuration(w.config.LLMTimeout),
+		})
+	}
+
+	return llmfactory.Build(settings)
 }
 
 // llmToPlannerClientAdapter adapts llm.Client to planner.Client.
@@ -1088,6 +1101,12 @@ func fetchResultMetadata(result *fetcher.FetchResult) map[string]string {
 }
 
 // defaultDuration converts seconds to time.Duration, defaulting to 60 seconds.
+// DefaultLLMModel is the model the workflow assumes when nothing is
+// configured. It is a common default for a local oMLX endpoint, chosen so a
+// workflow started without a model still produces something rather than
+// failing on an empty model name.
+const DefaultLLMModel = "llama3.1:8b"
+
 func defaultDuration(seconds float64) time.Duration {
 	if seconds > 0 {
 		return time.Duration(seconds) * time.Second

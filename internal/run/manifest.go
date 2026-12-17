@@ -1030,6 +1030,129 @@ func (r Result) Validate() error {
 // Manifest
 // ---------------------------------------------------------------------------
 
+// LLMProvenance records which LLM endpoint answered the run's completions,
+// and in what order the endpoints were tried (issue #246).
+//
+// # Why this is recorded
+//
+// The manifest's model section records the endpoint the run was *configured*
+// with, decided before any request was sent. When a rotation is configured,
+// that is not the endpoint that wrote the article: a local box that was
+// rebooting, a cloud provider that was rate limited, or a daily quota that was
+// spent all mean the text came from somewhere else. An operator reading a run
+// whose article came out short needs to know whose model wrote it, and the
+// order the endpoints were tried tells them whether the preferred endpoint was
+// ever reachable.
+//
+// This is the LLM counterpart of the search provenance recorded for a run's
+// sources.
+//
+// SECURITY: no credential is recorded. Like ModelMetadata, this struct has no
+// field for an API key, and the provider name, model and endpoint are validated
+// to be credential-free.
+type LLMProvenance struct {
+	// Provider is the endpoint that answered, by its configured name.
+	Provider string `json:"provider,omitempty"`
+
+	// Model is the model that answered.
+	Model string `json:"model,omitempty"`
+
+	// DurationMS is how long the answering request took.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+
+	// Fallback reports whether the answer did not come from the first endpoint
+	// in the configured rotation.
+	Fallback bool `json:"fallback,omitempty"`
+
+	// Attempts is the order the endpoints were tried for the answering call,
+	// including the ones that were skipped because they were parked.
+	Attempts []LLMAttempt `json:"attempts,omitempty"`
+}
+
+// LLMAttempt is one endpoint tried during a completion, in order.
+type LLMAttempt struct {
+	// Provider is the endpoint's configured name.
+	Provider string `json:"provider,omitempty"`
+
+	// Outcome is what happened: "answered", "failed" or "parked".
+	Outcome string `json:"outcome"`
+
+	// DurationMS is how long the call took, zero when it was not called.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+}
+
+// LLM attempt outcomes.
+const (
+	// LLMAttemptAnswered means the endpoint served the completion.
+	LLMAttemptAnswered = "answered"
+	// LLMAttemptFailed means the endpoint was called and could not answer.
+	LLMAttemptFailed = "failed"
+	// LLMAttemptParked means the endpoint was skipped because it was parked.
+	LLMAttemptParked = "parked"
+)
+
+// maxLLMProvenanceFieldLen bounds the provider, model and outcome fields.
+const maxLLMProvenanceFieldLen = maxModelFieldLen
+
+// maxLLMProvenanceAttempts bounds how many endpoints one call may record.
+const maxLLMProvenanceAttempts = 32
+
+// Validate checks the LLM provenance section.
+//
+// The credential rules are the same as for ModelMetadata: nothing here may
+// look like a secret, because a manifest is copied, diffed and posted.
+func (p LLMProvenance) Validate() error {
+	var errs []error
+	addf := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
+
+	if p.Provider == "" {
+		addf("llm provenance records no answering provider")
+	}
+	if len(p.Provider) > maxLLMProvenanceFieldLen {
+		addf("llm provider %q exceeds %d characters", p.Provider, maxLLMProvenanceFieldLen)
+	}
+	if p.Provider != "" && LooksLikeSecret(p.Provider) {
+		addf("llm provider %q contains secret-looking material", p.Provider)
+	}
+	if len(p.Model) > maxLLMProvenanceFieldLen {
+		addf("llm model %q exceeds %d characters", p.Model, maxLLMProvenanceFieldLen)
+	}
+	if p.Model != "" && LooksLikeSecret(p.Model) {
+		addf("llm model %q contains secret-looking material", p.Model)
+	}
+	if p.DurationMS < 0 {
+		addf("llm duration %d is negative", p.DurationMS)
+	}
+	if len(p.Attempts) > maxLLMProvenanceAttempts {
+		addf("llm provenance records %d attempts, at most %d", len(p.Attempts), maxLLMProvenanceAttempts)
+	}
+
+	for i, a := range p.Attempts {
+		where := fmt.Sprintf("llm attempt %d", i)
+		if a.Provider == "" {
+			addf("%s records no provider", where)
+		}
+		if len(a.Provider) > maxLLMProvenanceFieldLen {
+			addf("%s provider %q exceeds %d characters", where, a.Provider, maxLLMProvenanceFieldLen)
+		}
+		if a.Provider != "" && LooksLikeSecret(a.Provider) {
+			addf("%s provider %q contains secret-looking material", where, a.Provider)
+		}
+		switch a.Outcome {
+		case LLMAttemptAnswered, LLMAttemptFailed, LLMAttemptParked:
+		default:
+			addf("%s has outcome %q, want answered, failed or parked", where, a.Outcome)
+		}
+		if a.DurationMS < 0 {
+			addf("%s duration %d is negative", where, a.DurationMS)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
 // Manifest is the machine-readable, versioned record of one newsroom run.
 //
 // It is the unit of persistence: one editorial job from topic/configuration
@@ -1077,6 +1200,12 @@ type Manifest struct {
 	// Model records the LLM model and endpoint used by the run.
 	// Credentials are never recorded (see ModelMetadata).
 	Model ModelMetadata `json:"model"`
+
+	// LLMProvenance records which endpoint actually answered the run's
+	// completions and in what order the endpoints were tried (v0.10,
+	// issue #246). Nil when the run made no recorded completion, which is
+	// also the case for a run that never reached a stage that writes.
+	LLMProvenance *LLMProvenance `json:"llm_provenance,omitempty"`
 
 	// Config is the effective configuration snapshot.
 	Config ConfigSnapshot `json:"config"`
@@ -1338,6 +1467,11 @@ func (m *Manifest) Validate() error {
 	}
 	if m.PublicationState != nil {
 		if err := m.PublicationState.Validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if m.LLMProvenance != nil {
+		if err := m.LLMProvenance.Validate(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -1681,6 +1815,45 @@ func (m *Manifest) Reopen(at time.Time) error {
 	m.FinishedAt = nil
 	m.Result = Result{}
 	return m.AddWarning("reopened", "run reopened for resume or explicit stage retry", at)
+}
+
+// RecordLLMProvenance records which LLM endpoint answered the run's
+// completions, and in what order the endpoints were tried (issue #246).
+//
+// Unlike RecordFinalState this is valid for a run in any state, because the
+// record is a running log of what the model layer did rather than a
+// post-run artifact pair: a run that failed halfway still wants to record
+// that its text came from the fallback endpoint and not from the one that
+// was configured.
+//
+// It replaces any previously recorded provenance, advances updated_at, and
+// promotes a fallback answer to a run-level warning — the same promotion the
+// search provenance gets, because "the article was written by a different
+// model than you configured" is something an operator wants to see without
+// reading the manifest.
+func (m *Manifest) RecordLLMProvenance(p LLMProvenance, at time.Time) error {
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("invalid llm provenance: %w", err)
+	}
+	if err := m.touch(at); err != nil {
+		return err
+	}
+	m.LLMProvenance = &p
+
+	if p.Fallback {
+		// The run is usually terminal by the time the model layer is asked
+		// what answered, and AddWarning only accepts an active run, so the
+		// note is appended directly in the same bounded shape — exactly as
+		// RecordFinalState does for its own post-run note.
+		w := NewWarning("llm.fallback_used",
+			fmt.Sprintf("the completion was answered by %s, not by the first configured endpoint", p.Provider), at)
+		if err := w.Validate(); err != nil {
+			return fmt.Errorf("invalid llm provenance warning: %w", err)
+		}
+		m.Warnings = append(m.Warnings, w)
+		trimWarningLog(&m.Warnings)
+	}
+	return nil
 }
 
 // RecordFinalState records the generated vs human-edited final artifact pair

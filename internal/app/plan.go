@@ -13,6 +13,7 @@ import (
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/editorial"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/orchestrator"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/profiles"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
@@ -182,6 +183,7 @@ func planResume(ctx context.Context, r *runResolved, intent Intent, store *works
 		}
 	}
 
+	llmClient := r.newLLMClient()
 	orchCfg := orchestrator.Config{
 		Store:            store,
 		Format:           format,
@@ -190,9 +192,12 @@ func planResume(ctx context.Context, r *runResolved, intent Intent, store *works
 		QualityThreshold: r.quality,
 		Recipe:           recipeResolved,
 		RecipeInputs:     recipeInputs,
+		// A resumed run records the endpoint that answers its remaining
+		// stages, exactly as a new run does.
+		LLM: asAnswerRecorder(llmClient),
 	}
 	orchCfg, err = buildRunServices(ctx, orchCfg, serviceInputs{
-		llm:            r.newLLMClient(),
+		llm:            llmClient,
 		resolved:       r,
 		followUp:       followUpEnabled,
 		archiveEnabled: archiveEnabled,
@@ -393,6 +398,7 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 	}
 
 	// --- Stage services ----------------------------------------------------
+	llmClient := r.newLLMClient()
 	orchCfg := orchestrator.Config{
 		Store:            store,
 		Format:           format,
@@ -402,9 +408,13 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 		QualityThreshold: quality,
 		Recipe:           serviceRecipe,
 		RecipeInputs:     serviceRecipeInputs,
+		// The rotation records which endpoint answered, so the manifest can
+		// say whose model wrote the article. Nil-safe: a single-endpoint
+		// client does not implement the recorder and records nothing.
+		LLM: asAnswerRecorder(llmClient),
 	}
 	orchCfg, err = buildRunServices(ctx, orchCfg, serviceInputs{
-		llm:            r.newLLMClient(),
+		llm:            llmClient,
 		resolved:       r,
 		followUp:       intent.FollowUp,
 		archiveEnabled: archiveEnabled,
@@ -462,6 +472,26 @@ func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Overrid
 	}
 	if r.llmTimeout, _, err = resolveFloat(config.SettingLLMTimeout); err != nil {
 		return nil, err
+	}
+
+	// The ordered LLM rotation (issue #246). It resolves through the same
+	// precedence chain as everything else, so a --llm-base-url override still
+	// wins over a config file list, and a configuration written before the
+	// list existed resolves to a one-entry rotation.
+	rotation, err := cfg.LLMRotation(ovs)
+	if err != nil {
+		return nil, err
+	}
+	r.llmEndpoints = rotation.Endpoints
+	r.llmPark = rotation.Park
+	r.llmParkAfter = rotation.ParkAfter
+
+	// A single-endpoint configuration keeps reporting the endpoint it was
+	// given, because that is what the run manifest has always recorded.
+	if len(r.llmEndpoints) == 1 && r.llmEndpoints[0].BaseURL != "" {
+		r.llmBaseURL = r.llmEndpoints[0].BaseURL
+		r.llmModel = r.llmEndpoints[0].Model
+		r.llmAPIKey = r.llmEndpoints[0].APIKey
 	}
 
 	if r.searchProvider, _, err = resolve(config.SettingSearchProvider); err != nil {
@@ -862,4 +892,18 @@ func loadRunProfileInstance(ctx context.Context, r *runResolved, preset *editori
 // count as profile content).
 func profileEmpty(p profiles.Profile) bool {
 	return p.Style == "" && p.Vocabulary == "" && p.OutputFormat == "" && len(p.Examples) == 0
+}
+
+// asAnswerRecorder returns the client when it records which endpoint answered,
+// and nil otherwise.
+//
+// The type assertion is the whole point: a single-endpoint client has nothing
+// to report, and the orchestrator must not have to know which of the two it
+// was handed.
+func asAnswerRecorder(client llm.Client) llm.AnswerRecorder {
+	recorder, ok := client.(llm.AnswerRecorder)
+	if !ok {
+		return nil
+	}
+	return recorder
 }

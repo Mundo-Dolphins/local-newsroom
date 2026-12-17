@@ -20,6 +20,7 @@ v0.9 web API & embedded web UI: [`docs/web-api-v0.9.md`](docs/web-api-v0.9.md), 
 v0.9 web UI operator guide (setup, flags, security, troubleshooting): [`docs/web-ui.md`](docs/web-ui.md)
 v0.10 search providers (selection, fallback, authentication, provenance): [`docs/search-providers.md`](docs/search-providers.md)
 v0.10 search provider evaluation (which services are worth supporting): [`docs/search-provider-evaluation.md`](docs/search-provider-evaluation.md)
+v0.10 LLM provider rotation (ordering, fall-back, parking, provenance): [`docs/llm-providers.md`](docs/llm-providers.md)
 
 ## Configuration
 
@@ -898,6 +899,42 @@ newsroom tui --workspace myproject
   `newsroom run`, so scripts and CI keep using the CLI.
 
 Full reference: [`docs/tui-v0.5.md`](docs/tui-v0.5.md).
+
+## LLM providers
+
+The model layer is pluggable in the same way search is. A single endpoint keeps
+working as before, and an ordered list of endpoints can serve as fallback:
+
+```yaml
+llm:
+  providers:
+    - name: local
+      base_url: http://localhost:11434/v1
+      model: llama3.1:70b
+    - name: cloud
+      base_url: https://api.example.com/v1
+      model: gpt-4o-mini
+      api_key:
+        env: EXAMPLE_API_KEY   # referenced, never stored
+      quota_429_means_exhausted: true
+
+  park_after_failures: 2   # consecutive availability failures before parking
+  park_minutes: 30         # how long an endpoint stays parked
+```
+
+The order is the priority. An endpoint is abandoned only for an **availability**
+failure — no response, a client timeout, a 5xx or a 429. A 4xx, an unusable
+completion or an empty answer **stops the run and names the endpoint**, because
+answering with a different model's voice would hide the problem instead of
+reporting it.
+
+Every stage keeps holding an `llm.Client` and does not know a rotation exists.
+What a run records about it — which endpoint answered, in what order, whether
+it had to fall back — is in the run manifest and in one stderr line per
+accepted answer.
+
+Selecting a backend, ordering a chain, what a run records, and troubleshooting:
+[`docs/llm-providers.md`](docs/llm-providers.md).
 
 ## Web UI
 

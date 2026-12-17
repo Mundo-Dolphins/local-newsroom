@@ -1,11 +1,13 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,10 +58,9 @@ func TestComplete_Success(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Timeout:     10 * time.Second,
-		Temperature: 0.7,
+		BaseURL: server.URL,
+		Model:   "test-model",
+		Timeout: 10 * time.Second,
 	})
 
 	resp, err := client.Complete(context.Background(), Request{
@@ -96,9 +97,8 @@ func TestComplete_WithAPIKey(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		APIKey:      "test-api-key-123",
-		Temperature: 0.5,
+		BaseURL: server.URL,
+		APIKey:  "test-api-key-123",
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -136,8 +136,7 @@ func TestComplete_WithoutAPIKey(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Temperature: 0.0,
+		BaseURL: server.URL,
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -376,10 +375,9 @@ func TestComplete_ContextCancellation(t *testing.T) {
 
 	// Create a client with a short timeout to verify timeout handling works
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Timeout:     100 * time.Millisecond,
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
+		Timeout: 100 * time.Millisecond,
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -411,10 +409,9 @@ func TestComplete_TimeoutCancellation(t *testing.T) {
 
 	// Create client with very short timeout
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Timeout:     10 * time.Millisecond,
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
+		Timeout: 10 * time.Millisecond,
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -477,9 +474,8 @@ func TestComplete_TemperatureClamping(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Temperature: 1.5, // Will be used for testing
+		BaseURL: server.URL,
+		Model:   "test-model",
 	})
 
 	// Test clamping of high temperature
@@ -533,9 +529,8 @@ func TestComplete_MaxTokens(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -577,9 +572,8 @@ func TestComplete_ZeroMaxTokens(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -617,9 +611,8 @@ func TestComplete_MessagesSent(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -677,9 +670,8 @@ func TestComplete_OnlyUserPrompt(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -707,10 +699,9 @@ func TestComplete_Timeout(t *testing.T) {
 
 	// Use a short timeout to verify it's configured
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Timeout:     5 * time.Second, // Verify custom timeout is set
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
+		Timeout: 5 * time.Second, // Verify custom timeout is set
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -727,9 +718,8 @@ func TestComplete_InvalidJSONRequest(t *testing.T) {
 	// This test verifies the client doesn't panic on invalid request
 	// The client marshals valid JSON, so this test is more about robustness
 	client := NewClient(Config{
-		BaseURL:     "http://invalid-host:9999",
-		Model:       "test-model",
-		Temperature: 0.0,
+		BaseURL: "http://invalid-host:9999",
+		Model:   "test-model",
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -763,9 +753,8 @@ func TestComplete_ResponseWithFinishReason(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
 	})
 
 	resp, err := client.Complete(context.Background(), Request{
@@ -784,12 +773,10 @@ func TestComplete_ResponseWithFinishReason(t *testing.T) {
 // TestComplete_HealthCheck tests that client can be instantiated without errors.
 func TestComplete_HealthCheck(t *testing.T) {
 	client := NewClient(Config{
-		BaseURL:         "http://localhost:8000/v1",
-		Model:           "test-model",
-		Timeout:         10 * time.Second,
-		APIKey:          "test-key",
-		Temperature:     0.5,
-		MaxOutputTokens: 100,
+		BaseURL: "http://localhost:8000/v1",
+		Model:   "test-model",
+		Timeout: 10 * time.Second,
+		APIKey:  "test-key",
 	})
 
 	if client == nil {
@@ -837,9 +824,8 @@ func TestComplete_IgnoreReadError(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{
-		BaseURL:     server.URL,
-		Model:       "test-model",
-		Temperature: 0.0,
+		BaseURL: server.URL,
+		Model:   "test-model",
 	})
 
 	_, err := client.Complete(context.Background(), Request{
@@ -917,9 +903,8 @@ func TestComplete_ErrorPropagation(t *testing.T) {
 			defer server.Close()
 
 			client := NewClient(Config{
-				BaseURL:     server.URL,
-				Model:       "test-model",
-				Temperature: 0.0,
+				BaseURL: server.URL,
+				Model:   "test-model",
 			})
 
 			_, err := client.Complete(context.Background(), Request{
@@ -938,5 +923,47 @@ func TestComplete_ErrorPropagation(t *testing.T) {
 				t.Errorf("expected error to contain %q, got %q", tt.messagePattern, err.Error())
 			}
 		})
+	}
+}
+
+// TestErrorBodySnippet_IsBounded pins the cap on what an error response puts
+// into an error message. The rotation logs every availability failure, so an
+// endpoint answering with a large body would otherwise flood the log.
+func TestErrorBodySnippet_IsBounded(t *testing.T) {
+	if got := errorBodySnippet(nil); got != "" {
+		t.Errorf("empty body produced %q", got)
+	}
+
+	short := []byte("bad request")
+	if got := errorBodySnippet(short); got != string(short) {
+		t.Errorf("short body = %q, want it unchanged", got)
+	}
+
+	long := bytes.Repeat([]byte("x"), maxErrorBodyBytes)
+	got := errorBodySnippet(long)
+	if len(got) > maxErrorMessageLen+len("... (truncated)") {
+		t.Errorf("snippet is %d bytes, want at most %d plus the marker", len(got), maxErrorMessageLen)
+	}
+	if !strings.HasSuffix(got, "... (truncated)") {
+		t.Error("a truncated snippet does not say so")
+	}
+}
+
+// TestHandleHTTPError_CapsTheReportedBody proves the cap reaches the error an
+// operator actually reads, not just the helper.
+func TestHandleHTTPError_CapsTheReportedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write(bytes.Repeat([]byte("proxy html "), 4096))
+	}))
+	defer srv.Close()
+
+	client := NewClient(Config{BaseURL: srv.URL})
+	_, err := client.Complete(context.Background(), Request{UserPrompt: "hi", Model: "m"})
+	if err == nil {
+		t.Fatal("a 502 succeeded")
+	}
+	if len(err.Error()) > 4096 {
+		t.Errorf("the error is %d bytes; the body was not capped", len(err.Error()))
 	}
 }
