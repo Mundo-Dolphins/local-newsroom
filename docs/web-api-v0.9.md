@@ -26,9 +26,10 @@ is exactly a value `newsroom run --input name=value` would accept.
 
 Related documents:
 
-- [`web-ui-v0.9.md`](web-ui-v0.9.md) — the SPA served by `newsroom serve`, which is this API's only client
+- [`web-ui-v0.9.md`](web-ui-v0.9.md) — the SPA served by `newsroom serve`, which is this API's main client
 - [`recipes-v0.6.md`](recipes-v0.6.md) — the recipe document and its `inputs` schema
 - [`tui-v0.6.md`](tui-v0.6.md) — the terminal surface over the same service
+- [`remote-review.md`](remote-review.md) — the Telegram review surface, whose buttons drive the endpoints in section 10
 
 ```
 browser (SPA, embedded in the binary, issue #176)
@@ -777,6 +778,7 @@ and the API cannot drift apart.
 newsroom recipes show week-recap --profile-root ./profiles --author ana --json
 ```
 
+
 ## 9. What closed the epic
 
 Nothing is outstanding for the v0.9 epic. Issue #181 closed it with the
@@ -784,3 +786,50 @@ operator guide ([`web-ui.md`](web-ui.md)), the `make serve` target and the
 offline end-to-end suite (`TestE2E_v09_WebUIFromRecipeFormToRenderedArticle`),
 which drives the real `serve` command from the recipe form to a rendered
 article with no network and no LLM.
+
+---
+---
+
+## 10. The review surface callback
+
+Issue #250 added one route beyond the read API:
+
+### `POST /api/v1/notify/callback`
+
+A button press from the Telegram review surface. It is authenticated exactly
+like the rest of the API — the bearer token of issue #180, checked before the
+route sees the request — and it carries a signed token rather than an action
+name:
+
+```json
+{"token": "MjAyNjEyMTdUMDkzMDAwWi1hYmMxMjN8cmV2aWV3fHwxNzk3NDk5ODAw.350416e3…"}
+```
+
+```json
+{
+  "action": "retry",
+  "run_id": "20261217T093000Z-abc123",
+  "stage": "write",
+  "endpoint": "POST /api/v1/runs/20261217T093000Z-abc123/stages/write/retry",
+  "performed": true,
+  "answer": "🔁 Retrying write for run 20261217T093000Z-abc123."
+}
+```
+
+The action goes through the same service the routes above use, so a button
+cannot reach a capability the API does not offer. Publication is not among the
+actions: the surface reads and decides, and another service publishes.
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `bad_request` | the body is not JSON, or the token is missing or blank |
+| 403 | `callback_malformed` | the token is not one this newsroom signed |
+| 403 | `callback_stale` | the press is older than `notify.callback_ttl_days` |
+| 403 | `callback_replayed` | the action has already been taken |
+| 409 | `conflict` | the button was valid but the run would not do it |
+| 501 | `not_available` | no review surface is configured |
+
+The route is mounted **only when a surface exists**; otherwise it answers
+`not_available` rather than pretending. Full detail — the button table, the
+token format, the refusal reasons — is in
+[`remote-review.md`](remote-review.md).

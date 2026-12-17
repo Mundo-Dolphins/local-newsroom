@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/editorial"
+	notifyfactory "github.com/Mundo-Dolphins/local-newsroom/internal/notify/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/orchestrator"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/profiles"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
@@ -50,6 +52,7 @@ type App struct {
 	workspaceName string
 	overrides     map[string]config.Override
 	store         *workspace.Store
+	notifier      Notifier
 
 	mu        sync.Mutex
 	runCtx    context.Context
@@ -72,6 +75,12 @@ type Options struct {
 	// Overrides are explicit per-setting overrides (CLI flags); nil when the
 	// front end has no flag surface (TUI, HTTP API).
 	Overrides map[string]config.Override
+
+	// Notifier reports finished runs to the remote review surface (issue
+	// #250). Nil means the surface is off, which is the state of a newsroom
+	// that never configured it: the run finishes, no message is sent, and
+	// nothing about the run changes.
+	Notifier Notifier
 }
 
 // New resolves the workspace and opens the store.
@@ -95,12 +104,29 @@ func New(opts Options) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening workspace: %w", err)
 	}
+	notifier := opts.Notifier
+	if notifier == nil {
+		// Built here rather than by each front end: a run started from the TUI
+		// and a run started over HTTP finish in the same workspace, and the
+		// operator asked for one message per finished run, not one per front
+		// end that remembered to send it. A newsroom that never turned the
+		// surface on gets no notifier and no error.
+		built, err := notifyfactory.FromConfig(opts.Config, opts.Overrides)
+		if err != nil {
+			if !errors.Is(err, notifyfactory.ErrDisabled) && !errors.Is(err, notifyfactory.ErrIncomplete) {
+				return nil, fmt.Errorf("building the review surface: %w", err)
+			}
+		} else {
+			notifier = built
+		}
+	}
 	return &App{
 		cfg:           opts.Config,
 		workspaceRoot: root,
 		workspaceName: name,
 		overrides:     opts.Overrides,
 		store:         store,
+		notifier:      notifier,
 	}, nil
 }
 
@@ -110,6 +136,14 @@ func (a *App) Store() *workspace.Store { return a.store }
 
 // Config exposes the resolved configuration chain (never the secrets).
 func (a *App) Config() *config.Config { return a.cfg }
+
+// Notifier returns the review surface this session reports finished runs to,
+// or nil when the surface is off.
+//
+// It is exposed so the HTTP host can mount the callback route only when there
+// is a surface to answer for (issue #250). The notifier itself never leaves
+// the process through this: it is a client, not a value to serialise.
+func (a *App) Notifier() Notifier { return a.notifier }
 
 // get resolves one setting against the app's flag overrides (the same
 // merge the planning layer applies, so Info() sees what a run would see).
@@ -595,6 +629,12 @@ func (a *App) attachReviewBundle(id run.RunID) {
 		return
 	}
 	_, _ = review.Save(a.store, b)
+	// The remote review surface reports the same terminal statuses as the
+	// bundle, from the same manifest: a message and a review.md that
+	// disagreed about how a run ended would be worse than either alone.
+	// Reporting never fails the run, so the error is dropped the same way the
+	// bundle write is.
+	_ = ReportFinishedRun(context.Background(), a.store, a.notifier, m, nil)
 }
 
 // InFlightError reports that the session already owns a run cycle.

@@ -22,6 +22,12 @@ v0.10 search providers (selection, fallback, authentication, provenance): [`docs
 v0.10 search provider evaluation (which services are worth supporting): [`docs/search-provider-evaluation.md`](docs/search-provider-evaluation.md)
 v0.10 LLM provider rotation (ordering, fall-back, parking, provenance): [`docs/llm-providers.md`](docs/llm-providers.md)
 Deterministic fact checking (what is checked, what is deliberately not, and why): [`docs/factcheck.md`](docs/factcheck.md)
+v0.10 remote review over Telegram (message, buttons, callback tokens): [`docs/remote-review.md`](docs/remote-review.md)
+
+> **The newsroom does not publish.** The review surface approves nothing and posts
+> nothing. Approving a run marks it approved, and another service reads the approved
+> artifact from this newsroom's API and publishes it with its own checks. The newsroom
+> has no publication credential and cannot be configured with one.
 
 ## Configuration
 

@@ -123,6 +123,49 @@ type File struct {
 	// Server configures `newsroom serve`, the local HTTP host for the web
 	// UI (issue #173).
 	Server ServerSection `yaml:"server"`
+	// Notify configures the Telegram review surface that reports a finished
+	// run and answers its buttons (issue #250). It is off when unset.
+	Notify NotifySection `yaml:"notify"`
+}
+
+// NotifySection configures the remote review surface (issue #250).
+//
+// The surface reads and decides; it never publishes. There is deliberately no
+// publication credential here and no field that could become one: approving a
+// run from a phone marks the run approved, and another service publishes it
+// after reading the approved artifact from this newsroom's own API.
+type NotifySection struct {
+	// Enabled turns the surface on. Off means no message is sent and no
+	// callback is honoured, which is the state a newsroom that never
+	// configured Telegram is in.
+	Enabled *bool `yaml:"enabled"`
+
+	// BotToken references the environment variable holding the Telegram bot
+	// token. Like every secret it is an environment reference only; a literal
+	// is rejected with ErrSecretInConfig.
+	BotToken *APIKey `yaml:"bot_token"`
+
+	// ChatID references the environment variable holding the chat the
+	// messages go to. It is an environment reference for the same reason the
+	// bot token is: it identifies an operator's conversation, and a config
+	// file is copied around.
+	ChatID *APIKey `yaml:"chat_id"`
+
+	// BaseURL is the Bot API root. It is configurable so an operator behind a
+	// proxy can point it somewhere else; the default is Telegram's own
+	// endpoint.
+	BaseURL *string `yaml:"base_url"`
+
+	// Timeout is the Bot API request timeout in seconds. Zero means the
+	// notifier's own default.
+	Timeout *float64 `yaml:"timeout"`
+	// CallbackTTLDays is how long a button stays pressable, in days. Zero
+	// means the notifier's own default; a negative value is refused.
+	//
+	// Days rather than seconds because the question an operator asks is
+	// "how long should this button still work", and the answer is measured in
+	// shifts, not in requests.
+	CallbackTTLDays *float64 `yaml:"callback_ttl_days"`
 }
 
 // LLMSection configures the LLM endpoint.
@@ -546,7 +589,16 @@ type APIKey struct {
 var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // UnmarshalYAML enforces the env-reference-only rule for secret fields.
+//
+// Several settings share this type — the LLM key, the server token, the review
+// surface's bot token — and the YAML decoder gives a custom unmarshaler no
+// field path, so this message cannot name the setting. It therefore does not
+// guess one either: it says "a secret setting", because naming the wrong one
+// sends an operator looking for a key that does not exist. LoadBytes runs the
+// raw-document walk first precisely so the settings it can name are named by
+// it; this check is the backstop for the ones the name heuristic misses.
 func (a *APIKey) UnmarshalYAML(node *yaml.Node) error {
+	const field = "a secret setting"
 	switch node.Kind {
 	case yaml.MappingNode:
 		keys := make([]string, 0, len(node.Content)/2)
@@ -554,23 +606,23 @@ func (a *APIKey) UnmarshalYAML(node *yaml.Node) error {
 			keys = append(keys, node.Content[i].Value)
 		}
 		if len(keys) != 1 || keys[0] != "env" {
-			return fmt.Errorf("%w: api_key must be exactly {env: NAME}, got %v", ErrSecretInConfig, keys)
+			return fmt.Errorf("%w: %s must be exactly {env: NAME}, got %v", ErrSecretInConfig, field, keys)
 		}
 		var ref struct {
 			Env string `yaml:"env"`
 		}
 		if err := node.Decode(&ref); err != nil {
-			return fmt.Errorf("api_key: %w", err)
+			return fmt.Errorf("%s: %w", field, err)
 		}
 		if !envNameRe.MatchString(ref.Env) {
-			return fmt.Errorf("%w: invalid environment variable name %q in api_key (want e.g. OMLX_API_KEY)", ErrSecretInConfig, ref.Env)
+			return fmt.Errorf("%w: invalid environment variable name %q in %s (want e.g. OMLX_API_KEY)", ErrSecretInConfig, ref.Env, field)
 		}
 		a.Env = ref.Env
 		return nil
 	case yaml.ScalarNode:
-		return fmt.Errorf("%w: api_key must reference an environment variable (e.g. `env: OMLX_API_KEY`), a literal secret is not allowed", ErrSecretInConfig)
+		return fmt.Errorf("%w: %s must be {env: NAME}, where NAME is the environment variable holding the value; a literal secret is not allowed", ErrSecretInConfig, field)
 	default:
-		return fmt.Errorf("%w: api_key must be `env: NAME`", ErrSecretInConfig)
+		return fmt.Errorf("%w: %s must be `env: NAME`", ErrSecretInConfig, field)
 	}
 }
 
@@ -611,6 +663,18 @@ func LoadBytes(data []byte, source string) (*File, error) {
 		return nil, fmt.Errorf("invalid config %s: YAML syntax error: %w", name, err)
 	}
 
+	// The secret walk runs before the decode, and that order is deliberate.
+	// Decoding first means the refusal comes from APIKey.UnmarshalYAML, which
+	// is told nothing about where in the document it was called: several
+	// settings share that type, and an operator told "a secret setting must
+	// reference an environment variable" while writing notify.bot_token has to
+	// go and find out which one. The raw walk knows the path, so it gets the
+	// first word on the settings its name heuristic covers; the type-level
+	// check below still covers the ones it does not.
+	if err := ValidateSecretKeys(&doc); err != nil {
+		return nil, fmt.Errorf("invalid config %s: %w", name, err)
+	}
+
 	var f File
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true) // reject unknown keys at any level (typos, stale sections)
@@ -620,10 +684,6 @@ func LoadBytes(data []byte, source string) (*File, error) {
 
 	if f.SchemaVersion != 0 && f.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("invalid config %s: unsupported schema_version %d (this release understands %d)", name, f.SchemaVersion, SchemaVersion)
-	}
-
-	if err := ValidateSecretKeys(&doc); err != nil {
-		return nil, fmt.Errorf("invalid config %s: %w", name, err)
 	}
 	if err := f.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config %s: %w", name, err)
@@ -661,7 +721,7 @@ func walkSecretKeys(node *yaml.Node, path string) error {
 				childPath = path + "." + key
 			}
 			if looksLikeSecretKey(key) && !isEnvReference(val) {
-				return fmt.Errorf("%w: %q must reference an environment variable (e.g. `env: OMLX_API_KEY`)", ErrSecretInConfig, childPath)
+				return fmt.Errorf("%w: %s must be {env: NAME}, where NAME is the environment variable holding the value; a literal secret is not allowed", ErrSecretInConfig, strconv.Quote(childPath))
 			}
 			if err := walkSecretKeys(val, childPath); err != nil {
 				return err
