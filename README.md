@@ -768,6 +768,40 @@ The contract is a **record format**, not a shared database file: the collector
 keeps writing its own database and the newsroom stays the only writer of
 `archive.db`. See [Importing external sources](docs/imported-sources.md).
 
+#### Retrieve the imported corpus, with citations
+
+A recipe reads the imported corpus back into a run. Retrieval is **off by
+default** and is a recipe decision, because it changes what the writer is
+shown:
+
+```yaml
+# recipes/daily-dolphins.yaml
+retrieval:
+  mode: corpus            # off (default) | corpus
+  origin: phins-news-bot  # which collection to read
+  from: "{day}"           # templates over the recipe's inputs
+  to: "{day}"             # a bare upper date means the whole day
+  top_k: 6                # passages, not articles
+  min_score: 0.35         # cosine floor; omit for "no floor"
+```
+
+The corpus is narrowed by origin and publication date **before** it is ranked,
+so `top_k` is taken from the documents the bounds produced rather than from the
+whole archive — filtering afterwards would turn "eight passages from that day"
+into "whatever three of thirty happened to survive".
+
+Every retrieved passage becomes a citable source whose ID **is its chunk ID**,
+so a review can open the archive and read the exact passage the writer was
+shown. The fact check then fails any claim citing a chunk the run never
+retrieved — the fabrication a model produces most convincingly, because an
+invented chunk ID has exactly the shape of a real one.
+
+The run records what it read: `run.retrieval` in the manifest, and
+`retrieved_chunks` in `research/index.json`.
+
+See [Retrieval over the imported corpus](docs/corpus-retrieval.md) for the
+columns, the ceilings and how to tune a recurring recipe.
+
 #### Archive Statistics
 
 Display statistics about the local archive.

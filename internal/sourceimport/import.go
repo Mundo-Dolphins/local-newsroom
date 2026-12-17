@@ -355,9 +355,19 @@ func (im *Importer) embed(ctx context.Context, chunks []archive.Chunk, text stri
 func sourceIDFor(rec Record) string { return "src:" + strings.TrimSpace(rec.URL) }
 
 // importedMetadata records what the archive cannot otherwise know about an
-// imported document: the collector's own classification and tags.
+// imported document: the collector's own classification, its tags, and the
+// title.
+//
+// The title is repeated here even though it is already the first line of the
+// document text. The document text is what gets chunked and retrieved; a
+// retrieval hit is one passage out of twenty, and a citation that can only
+// name a passage cannot tell a reader what the article was. Keeping the title
+// as a field is what lets a review say which article a sentence came from.
 func importedMetadata(rec Record, url string) map[string]string {
 	meta := map[string]string{"imported": "true", "original_url": url}
+	if v := strings.TrimSpace(rec.Title); v != "" {
+		meta["title"] = v
+	}
 	if v := strings.TrimSpace(rec.SourceType); v != "" {
 		meta["source_type"] = v
 	}

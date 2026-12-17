@@ -132,6 +132,15 @@ const (
 	// select. Recipe budgets clamp to it (a recipe can narrow, never
 	// widen, the engine floor beyond this).
 	EngineMaxSources = 50
+
+	// RetrievalMaxTopK is the ceiling on how many passages one run reads out
+	// of the archive. It mirrors corpus.MaxTopK; the recipe never reaches the
+	// retriever directly, so the bound is declared here too rather than
+	// discovered at run time.
+	RetrievalMaxTopK = 50
+
+	// MaxRetrievalTemplate bounds a retrieval template string.
+	MaxRetrievalTemplate = 64
 )
 
 // Recipe is the declarative contract of one editorial recipe.
@@ -171,6 +180,12 @@ type Recipe struct {
 
 	// Research constrains the research stage (see [ResearchSpec]).
 	Research *ResearchSpec `yaml:"research,omitempty" json:"research,omitempty"`
+
+	// Retrieval scopes what the run reads out of the imported archive, and
+	// whether it reads it at all (issue #249). Nil means off: a recipe that
+	// says nothing about the corpus gets the run it would have got before the
+	// corpus existed.
+	Retrieval *RetrievalSpec `yaml:"retrieval,omitempty" json:"retrieval,omitempty"`
 
 	// Blueprint declares the ordered semantic units the output must carry
 	// (see [Blueprint]).
@@ -295,6 +310,57 @@ type SourcePolicy struct {
 	// against the resolved inputs.
 	DateFrom string `yaml:"date_from,omitempty" json:"date_from,omitempty"`
 	DateTo   string `yaml:"date_to,omitempty" json:"date_to,omitempty"`
+}
+
+// The retrieval modes a recipe may ask for.
+const (
+	// RetrievalModeOff is the default: the run reads only what it fetched.
+	RetrievalModeOff = "off"
+
+	// RetrievalModeCorpus retrieves passages from the imported archive.
+	RetrievalModeCorpus = "corpus"
+)
+
+// RetrievalSpec is how a recipe reads the imported archive.
+//
+// # Why it is a switch and not a setting
+//
+// Retrieval changes what the writer is shown, so it changes what the run is.
+// A newsroom that has not decided how its recurring recipes should treat the
+// corpus should not get corpus-backed articles by accident: the archive grows
+// every night, and a recipe that quietly started reading it would start
+// quoting material nobody chose to put in the run.
+//
+// So the mode is explicit and off by default, and everything else here is a
+// bound on a mode that has already been switched on.
+type RetrievalSpec struct {
+	// Mode is "off" or "corpus". Empty means "off".
+	//
+	// "corpus" retrieves passages from imported material. There is no other
+	// mode today, and that is deliberate: a mode the engine cannot honour is
+	// a promise in a config file, and a recipe that asks for one should be
+	// refused rather than silently downgraded.
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+
+	// Origin restricts retrieval to material one collector gathered. It is a
+	// template, rendered against the resolved inputs like a query hint.
+	// Empty means "whatever the archive holds".
+	Origin string `yaml:"origin,omitempty" json:"origin,omitempty"`
+
+	// From and To bound publication, as templates rendered against the
+	// resolved inputs ("{date}", "2026-01-01"). A bare date upper bound means
+	// the whole day.
+	From string `yaml:"from,omitempty" json:"from,omitempty"`
+	To   string `yaml:"to,omitempty" json:"to,omitempty"`
+
+	// TopK is how many passages the run reads. Zero uses the engine default;
+	// the ceiling is corpus.MaxTopK.
+	TopK int `yaml:"top_k,omitempty" json:"top_k,omitempty"`
+
+	// MinScore is the relevance floor, in [-1, 1]. A pointer rather than a
+	// plain number because "no floor" and "a floor of zero" are different
+	// settings and a zero cannot say which was meant.
+	MinScore *float64 `yaml:"min_score,omitempty" json:"min_score,omitempty"`
 }
 
 // ResearchSpec constrains the research stage: bounded instruction text,

@@ -12,7 +12,9 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/archiverev"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/corpus"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/embedding"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor/html"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/factcheck"
@@ -27,6 +29,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/renderers"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/retrieval"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/verifier"
@@ -97,6 +100,16 @@ type runResolved struct {
 	fetchMaxWords                int
 	archiveDB                    string
 	archiveSet                   bool
+	// embedBaseURL, embedModel, embedAPIKey and embedTimeout are the embedding
+	// endpoint settings. A run that reads the corpus has to query with the
+	// model that embedded it, so they are resolved like every other setting
+	// rather than discovered inside the reader (issue #249).
+	embedBaseURL  string
+	embedModel    string
+	embedAPIKey   string
+	embedTimeout  float64
+	rerankEnabled bool
+	rerankModel   string
 	// archiveExplicit reports whether the operator configured an archive path
 	// rather than the built-in default applying. A material reference is only
 	// honoured against an archive the operator asked for: reading a default
@@ -123,6 +136,61 @@ type runResolved struct {
 	format                    string
 	formatSource              string
 	quality                   float64
+}
+
+// embeddingProviderFor builds the embedder a corpus query is answered with.
+//
+// A nil return means "let the retriever use its own default", which is a fake
+// embedder. That is honest here rather than clever: retrieval without a real
+// endpoint cannot rank anything, and a reader that silently invented vectors
+// would produce confidently wrong passages. An operator who turns corpus
+// retrieval on without configuring embeddings is told by the results, not by a
+// silent downgrade.
+func embeddingProviderFor(r *runResolved) embedding.Embedder {
+	if strings.TrimSpace(r.embedBaseURL) == "" {
+		return nil
+	}
+	// A zero timeout is left at zero: the embedding client applies its own
+	// default, and a second default here would silently win over it.
+	timeout := time.Duration(r.embedTimeout * float64(time.Second))
+	return embedding.NewClient(embedding.Config{
+		BaseURL:        r.embedBaseURL,
+		EmbeddingModel: r.embedModel,
+		Timeout:        timeout,
+		APIKey:         r.embedAPIKey,
+	})
+}
+
+// rerankerFor builds the optional second-stage reranker.
+//
+// It returns nil unless the operator enabled reranking. The reranker is a
+// second network call per retrieval, so it is a cost the operator authorises
+// in configuration rather than something a recipe can spend per run.
+func rerankerFor(r *runResolved) retrieval.Reranker {
+	if !r.rerankEnabled {
+		return nil
+	}
+	cfg := retrieval.NewRerankerConfig()
+	if r.embedBaseURL != "" {
+		cfg = cfg.WithBaseURL(r.embedBaseURL)
+	}
+	if strings.TrimSpace(r.rerankModel) != "" {
+		cfg = cfg.WithModel(r.rerankModel)
+	}
+	if timeout := time.Duration(r.embedTimeout * float64(time.Second)); timeout > 0 {
+		cfg = cfg.WithTimeout(timeout)
+	}
+	if strings.TrimSpace(r.embedAPIKey) != "" {
+		cfg = cfg.WithAPIKey(r.embedAPIKey)
+	}
+	reranker, err := retrieval.NewReranker(cfg)
+	if err != nil {
+		// A reranker that cannot be built is not fatal: retrieval still works,
+		// just without the second stage. Failing the whole run over an optional
+		// ranking refinement would be worse than dropping it.
+		return nil
+	}
+	return reranker
 }
 
 // newLLMClient builds the client the pipeline holds from the resolved run
@@ -263,6 +331,10 @@ type serviceInputs struct {
 	// for standard runs); recipeInputs are its resolved input values.
 	recipe       *recipes.Resolved
 	recipeInputs []recipes.ResolvedInput
+	// retrieval is the resolved archive query for a recipe that asked for
+	// corpus retrieval (issue #249); nil means the run reads no corpus, which
+	// is the default and leaves the run exactly as it was.
+	retrieval *corpus.Query
 }
 
 // buildRunServices constructs the production stage services and returns the
@@ -272,6 +344,15 @@ type serviceInputs struct {
 func buildRunServices(ctx context.Context, cfg orchestrator.Config, in serviceInputs) (orchestrator.Config, error) {
 	_ = ctx
 	r := in.resolved
+
+	// A corpus request with no archive is refused before anything is built.
+	// Plan.go makes the same refusal earlier, while the run can still be
+	// corrected; this is the second line, for a caller that got here another
+	// way. Checking first means the refusal does not depend on which optional
+	// service happened to be constructed before it.
+	if in.retrieval != nil && !in.archiveEnabled {
+		return cfg, fmt.Errorf("retrieval mode %q was requested but no archive is configured (archive.db_path)", recipes.RetrievalModeCorpus)
+	}
 
 	plannerService, err := planner.New(orchestrator.NewPlannerClient(in.llm, r.llmModel), r.llmModel, planner.Config{
 		MaxQueries:      r.searchMaxQueries,
@@ -428,10 +509,28 @@ func buildRunServices(ctx context.Context, cfg orchestrator.Config, in serviceIn
 		if err != nil {
 			return cfg, fmt.Errorf("opening archive: %w", err)
 		}
-		cfg.Archive = orchestrator.NewArchiveAdapter(archiverev.New(archiverev.Config{
+		avCfg := archiverev.Config{
 			ArchiveStore:       sqliteStore,
 			MaxArchivedSources: cfg.ArchiveTopK,
-		}))
+		}
+		if in.retrieval != nil {
+			// A recipe that asked for corpus retrieval reads the archive
+			// through the scoped semantic path instead of the keyword search.
+			// The reader replaces, it does not supplement: both would return
+			// passages for the same topic under different ranking rules, and
+			// the run only asked for one of them.
+			reader, err := corpus.NewReader(sqliteStore, corpus.Options{
+				TopK:     in.retrieval.TopKOrDefault(),
+				Reranker: rerankerFor(r),
+				Embedder: embeddingProviderFor(r),
+			})
+			if err != nil {
+				return cfg, fmt.Errorf("corpus reader: %w", err)
+			}
+			avCfg.Corpus = reader
+			avCfg.CorpusQuery = *in.retrieval
+		}
+		cfg.Archive = orchestrator.NewArchiveAdapter(archiverev.New(avCfg))
 	}
 
 	if in.followUp {

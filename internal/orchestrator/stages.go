@@ -114,6 +114,17 @@ type researchIndex struct {
 	// MemoryEntityIDs lists the memory entity IDs behind MemoryHints
 	// (provenance bookkeeping; empty = no matched entities).
 	MemoryEntityIDs []string `json:"memory_entity_ids,omitempty"`
+
+	// RetrievedChunks lists the archive chunks the run retrieved, in the order
+	// it retrieved them (issue #249).
+	//
+	// It is recorded separately from SourceIDs because the two answer different
+	// questions. SourceIDs is everything the researcher was allowed to cite;
+	// RetrievedChunks is which of those came out of the archive, so a review
+	// can tell a passage the newsroom collected itself from one it fetched
+	// live, and a run that retrieved nothing says so rather than looking like
+	// a run whose record was truncated.
+	RetrievedChunks []string `json:"retrieved_chunks,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -529,8 +540,17 @@ func (o *Orchestrator) runResearch(ctx context.Context, in *runner.StageInput) (
 				out.Files = append(out.Files, f)
 				docs = append(docs, doc)
 				didx.SourceIDs = append(didx.SourceIDs, doc.SourceID)
+				didx.Paths = append(didx.Paths, f.Path)
+				ri.RetrievedChunks = append(ri.RetrievedChunks, doc.SourceID)
 			}
 			ri.FromArchive = len(archived)
+			// The documents index is rewritten now that it carries the
+			// retrieved chunks. Without this the citation check would be
+			// answered against a record that stops before the archive was
+			// read, and every corpus citation would look fabricated.
+			if df, err := o.stageFile(run.ArtifactKindCustom, documentsIndexPath, didx); err == nil {
+				out.Files = append(out.Files, df)
+			}
 		}
 	}
 

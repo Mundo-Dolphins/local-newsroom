@@ -220,8 +220,33 @@ archive:
   # default is not treated as a configuration, so a newsroom that never named
   # an archive will not silently start writing one.
   db_path: ./archive.db
-  top_k: 5
+  top_k: 5              # passages a run may be handed from the archive
   format: text           # text | json (search & stats output)
+
+# ---------------------------------------------------------------------------
+# Corpus retrieval: reading material imported from another service back into a
+# run, with citations. It is a RECIPE decision, not a configuration one —
+# there is no config switch, because retrieval changes what the writer is
+# shown and a run that was not written as a recipe should not start reading
+# the corpus on its own. A recipe turns it on:
+#
+#   retrieval:
+#     mode: corpus              # off (default) | corpus; anything else is refused
+#     origin: phins-news-bot    # the collection an import was filed under
+#     from: "{day}"             # templates over the recipe's inputs
+#     to: "{day}"               # a bare upper date means the whole day
+#     top_k: 6                  # passages, not articles (0 = engine default 8)
+#     min_score: 0.35           # cosine floor; omit for "no floor"
+#
+# The narrowing by origin and publication date happens BEFORE the ranking, so
+# top_k is taken from the documents the bounds produced rather than from the
+# whole archive. Every retrieved passage enters the run as a citable source,
+# and the fact check fails a claim that cites a chunk the run never retrieved.
+#
+# embedding: and rerank: above are shared with it. A reranker is a second
+# network call and is only installed when rerank.enabled is true. See
+# docs/corpus-retrieval.md for the ceilings and how to tune a recurring recipe.
+# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Fetch: web-page fetching limits.

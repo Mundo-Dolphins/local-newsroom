@@ -89,6 +89,14 @@ func (r *Recipe) validate(strict bool) error {
 			return err
 		}
 	}
+	// Checked on its own rather than inside the blueprint block: a recipe may
+	// scope retrieval and inherit everything else, and a bound typed into such
+	// a recipe would otherwise go unchecked until a run read it.
+	if r.Retrieval != nil {
+		if err := validateRetrieval(r.ID, r.Retrieval); err != nil {
+			return err
+		}
+	}
 	if r.Blueprint != nil {
 		if err := validateBlueprint(r.ID, r.Research, r.Blueprint); err != nil {
 			return err
@@ -104,8 +112,8 @@ func (r *Recipe) validate(strict bool) error {
 	}
 	// A merged recipe must carry at least one constraint to be a recipe at
 	// all (a layer file may declare none, because it inherits the rest).
-	if strict && len(r.Inputs) == 0 && r.Source == nil && r.Research == nil && r.Blueprint == nil && r.Datasets == nil && r.Examples == nil && r.OutputFormat == "" {
-		return invalid("recipe", "recipe declares no inputs, source policy, research spec, blueprint, datasets, examples, or output format")
+	if strict && len(r.Inputs) == 0 && r.Source == nil && r.Research == nil && r.Retrieval == nil && r.Blueprint == nil && r.Datasets == nil && r.Examples == nil && r.OutputFormat == "" {
+		return invalid("recipe", "recipe declares no inputs, source policy, research spec, retrieval spec, blueprint, datasets, examples, or output format")
 	}
 	return nil
 }
@@ -247,6 +255,50 @@ func validateSourcePolicy(id string, p *SourcePolicy) error {
 		if len(t) > 64 {
 			return invalid("source_policy.date_from/date_to", "exceeds 64 characters")
 		}
+	}
+	return nil
+}
+
+// validateRetrieval checks the recipe's archive retrieval spec (issue #249).
+//
+// The bounds are the same ones the engine enforces, declared here so a recipe
+// is rejected when it is written rather than when a run reads it: a nightly
+// recipe that has been running for a week should not fail at 3am because of a
+// typo in a bound.
+func validateRetrieval(id string, spec *RetrievalSpec) error {
+	if spec == nil {
+		return nil
+	}
+	switch spec.Mode {
+	case "", RetrievalModeOff, RetrievalModeCorpus:
+	default:
+		return invalid("retrieval.mode", "must be one of off|corpus, got %q", spec.Mode)
+	}
+	if spec.Mode == RetrievalModeOff {
+		// An off spec that also carries settings is a recipe that looks
+		// configured and is not. Saying so is cheaper than the alternative.
+		if spec.Origin != "" || spec.From != "" || spec.To != "" || spec.TopK != 0 || spec.MinScore != nil {
+			return invalid("retrieval", "mode %q ignores origin/from/to/top_k/min_score; set mode to %q to use them",
+				RetrievalModeOff, RetrievalModeCorpus)
+		}
+	}
+	for name, tmpl := range map[string]string{
+		"retrieval.origin": spec.Origin,
+		"retrieval.from":   spec.From,
+		"retrieval.to":     spec.To,
+	} {
+		if len(tmpl) > MaxRetrievalTemplate {
+			return invalid(name, "exceeds %d characters", MaxRetrievalTemplate)
+		}
+		if err := scanInstructionText(name, tmpl); err != nil {
+			return err
+		}
+	}
+	if spec.TopK < 0 || spec.TopK > RetrievalMaxTopK {
+		return invalid("retrieval.top_k", "must be 0..%d (0 = engine default), got %d", RetrievalMaxTopK, spec.TopK)
+	}
+	if spec.MinScore != nil && (*spec.MinScore < -1 || *spec.MinScore > 1) {
+		return invalid("retrieval.min_score", "must be in [-1, 1], got %g", *spec.MinScore)
 	}
 	return nil
 }

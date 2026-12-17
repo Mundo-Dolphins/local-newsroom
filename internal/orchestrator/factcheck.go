@@ -55,6 +55,17 @@ func (o *Orchestrator) runFactCheck(in *runner.StageInput, artifact *contracts.E
 		report.DegradedReason = factcheck.DegradedReasonNoSources
 	}
 
+	// The citation check runs alongside the prose checks and over the same
+	// dossier (issue #249). It answers a prior question: is there a source to
+	// be backed by at all?
+	dossier, dossierErr := loadStageJSON[researcher.ResearchDossier](in, dossierPath)
+	if dossierErr != nil {
+		dossier = nil
+	}
+	gave := o.runSourceIDs(in)
+	report.Citations = factcheck.CheckCitations(dossier, gave)
+	report.CitationsChecked = len(gave) > 0
+
 	// The report is written directly rather than returned as a stage file:
 	// the runner does not persist the output of a stage that failed, and this
 	// report is exactly the evidence a failed run needs.
@@ -82,11 +93,28 @@ func (o *Orchestrator) runFactCheck(in *runner.StageInput, artifact *contracts.E
 		}}, nil
 	}
 
-	if report.Findings.IsEmpty() {
-		return report, nil, nil
+	// Uncited claims are surfaced even when the prose is clean: an article
+	// whose claims cite something that does not exist has not passed, however
+	// well its sentences happen to match the sources.
+	warnings := make([]runner.Warning, 0, len(report.Findings)+len(report.Citations))
+	if !report.Citations.IsEmpty() {
+		for i, c := range report.Citations {
+			if i >= maxFactCheckWarnings {
+				warnings = append(warnings, runner.Warning{
+					Code: "factcheck.truncated",
+					Message: fmt.Sprintf("%d more uncited claim(s) are in %s and are not repeated here",
+						len(report.Citations)-maxFactCheckWarnings, factCheckPath),
+				})
+				break
+			}
+			warnings = append(warnings, runner.Warning{Code: "factcheck.citations", Message: c.String()})
+		}
 	}
 
-	warnings := make([]runner.Warning, 0, len(report.Findings))
+	if report.Findings.IsEmpty() && report.Citations.IsEmpty() {
+		return report, warnings, nil
+	}
+
 	for i, f := range report.Findings {
 		if i >= maxFactCheckWarnings {
 			warnings = append(warnings, runner.Warning{
@@ -111,12 +139,35 @@ func (o *Orchestrator) factCheckGate(in *runner.StageInput, artifact *contracts.
 	if err != nil {
 		return nil, err
 	}
-	if report.Findings.IsEmpty() || !o.factCheckFailsRun() {
+	if report.Findings.IsEmpty() && report.Citations.IsEmpty() || !o.factCheckFailsRun() {
 		return warnings, nil
 	}
 	// The report is already on disk: a run that fails here is inspectable.
-	return nil, fmt.Errorf("deterministic fact check found %d statement(s) the sources do not back and the recipe's blueprint policy is %q; the run fails and nothing is rendered — the findings are in %s, fix the text and resume with `newsroom run --resume %s`",
-		len(report.Findings), recipes.MissingFail, factCheckPath, in.RunID)
+	uncited := len(report.Citations.IDs())
+	return nil, fmt.Errorf("deterministic fact check found %d statement(s) the sources do not back and %d claim(s) citing a source the run was not given, and the recipe's blueprint policy is %q; the run fails and nothing is rendered — the findings are in %s, fix the text and resume with `newsroom run --resume %s`",
+		len(report.Findings), uncited, recipes.MissingFail, factCheckPath, in.RunID)
+}
+
+// runSourceIDs returns the source identifiers the run actually had.
+//
+// They come from the documents index the research stage wrote: every document
+// fetched live and every passage retrieved from the archive is in it, and
+// nothing else is. Reading it back from the artifact rather than from memory is
+// what makes the citation check mean anything for a resumed run — the check has
+// to be answered from the record of what happened, not from whatever the
+// current process happens to remember.
+func (o *Orchestrator) runSourceIDs(in *runner.StageInput) map[string]bool {
+	idx, err := loadStageJSON[documentsIndex](in, documentsIndexPath)
+	if err != nil || idx == nil {
+		return nil
+	}
+	out := make(map[string]bool, len(idx.SourceIDs))
+	for _, id := range idx.SourceIDs {
+		if id != "" {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 // factCheckSources builds the source material from the run's dossier.

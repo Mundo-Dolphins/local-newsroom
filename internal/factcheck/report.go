@@ -21,6 +21,18 @@ type Report struct {
 	// Findings are what the gate found, in artifact order.
 	Findings Findings `json:"findings,omitempty"`
 
+	// Citations are the claims citing a source the run was not given
+	// (issue #249). They are kept apart from Findings because they are not
+	// about the article: a reviewer reading this file needs to see "these
+	// claims cite nothing" as its own line rather than as one more sentence
+	// problem among prose problems.
+	Citations Citations `json:"citations,omitempty"`
+
+	// CitationsChecked reports whether the citation check ran. It is false
+	// when the run produced no source list to check citations against, which
+	// is the same situation as a degraded gate and is recorded the same way.
+	CitationsChecked bool `json:"citations_checked,omitempty"`
+
 	// Clean reports whether nothing was found. It is derived from Findings and
 	// nothing else: a reader should not have to know that an empty list means
 	// the same thing, and a reader must never see "not clean" next to an empty
