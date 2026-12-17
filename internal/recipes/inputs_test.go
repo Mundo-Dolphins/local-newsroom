@@ -26,6 +26,7 @@ func schemaRecipe() *Recipe {
 			{Name: "count", Type: InputTypeInt, Min: intPtr(1), Max: intPtr(5)},
 			{Name: "feed", Type: InputTypeURL},
 			{Name: "nick", Type: InputTypeString},
+			{Name: "material", Type: InputTypeMaterial, Default: "origin=collector"},
 		},
 	}
 }
@@ -52,8 +53,8 @@ func TestValidateInputsHappyPath(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("errors = %+v, want none", errs)
 	}
-	if len(res) != 6 {
-		t.Fatalf("resolved %d inputs, want the six given (nick stays absent)", len(res))
+	if len(res) != 7 {
+		t.Fatalf("resolved %d inputs, want the seven declared (nick stays absent)", len(res))
 	}
 	byName := map[string]ResolvedInput{}
 	for _, ri := range res {
@@ -293,5 +294,50 @@ func TestValidateInputsRejectsUnknownTypeKeepsFieldMapping(t *testing.T) {
 	}
 	if _, ok := errByName(errs, "good"); ok {
 		t.Error("the absent optional input must not produce an error")
+	}
+}
+
+// TestMaterialInputIsValidated is the recipe-side contract for imported
+// material (issue #248).
+//
+// The recipe layer only checks that the input is declared and non-empty:
+// reading a material reference means reading the archive, and a recipe bundle
+// must stay loadable on a machine that has no archive configured.
+func TestMaterialInputIsValidated(t *testing.T) {
+	rec := &Recipe{
+		Schema: SchemaVersion, ID: "digest", Title: "Daily digest",
+		Inputs: []Input{{
+			Name:     "material",
+			Type:     InputTypeMaterial,
+			Required: true,
+		}},
+	}
+
+	res, errs := rec.ValidateInputs(map[string]string{
+		"material": "origin=phins-news-bot,from=2026-12-15,to=2026-12-15,limit=25",
+	})
+	if len(errs) != 0 {
+		t.Fatalf("errors = %+v, want none", errs)
+	}
+	if len(res) != 1 || res[0].Type != InputTypeMaterial {
+		t.Fatalf("resolved = %+v", res)
+	}
+	if res[0].Value != "origin=phins-news-bot,from=2026-12-15,to=2026-12-15,limit=25" {
+		t.Errorf("value = %q", res[0].Value)
+	}
+
+	// An empty reference is refused here, because that much is knowable
+	// without an archive.
+	if _, errs := rec.ValidateInputs(map[string]string{"material": "   "}); len(errs) == 0 {
+		t.Error("an empty material reference was accepted")
+	}
+
+	// The type must be one the loader knows.
+	bad := &Recipe{
+		Schema: SchemaVersion, ID: "bad", Title: "Bad",
+		Inputs: []Input{{Name: "material", Type: "corpus"}},
+	}
+	if err := bad.Validate(); err == nil {
+		t.Error("an unknown input type was accepted")
 	}
 }

@@ -322,7 +322,29 @@ newsroom archive list --limit 20
 newsroom archive search --query "local development"
 ```
 
-### Example 2: Archive-Assisted Research
+### Example 2: Importing material collected elsewhere
+
+Material another service already gathered is imported rather than re-fetched —
+the collector keeps its own database and the newsroom stays the only writer of
+`archive.db`.
+
+```bash
+# Import a JSON envelope or NDJSON stream (shape read from the payload)
+newsroom archive import --file corpus.ndjson --origin phins-news-bot
+
+# Count what would be imported without creating the database
+newsroom archive import --file corpus.ndjson --origin phins-news-bot --dry-run
+
+# Use the imported material in a run instead of discovering sources
+newsroom run --topic "Dolphins week 15" \
+    --material-ref 'origin=phins-news-bot,from=2026-12-15,to=2026-12-15,limit=25'
+```
+
+See [Importing external sources](imported-sources.md) for the record format,
+the rejection codes, and why the contract is a record format rather than a
+shared database file.
+
+### Example 3: Archive-Assisted Research
 
 ```go
 // Retrieve background context from archive
@@ -348,7 +370,7 @@ Generate research dossier...
 `, contextText, topic)
 ```
 
-### Example 3: Archive Search via CLI
+### Example 4: Archive Search via CLI
 
 ```bash
 # Search for specific content

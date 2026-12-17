@@ -79,6 +79,15 @@ type Intent struct {
 	// run's recipe; they are validated against the recipe's declarations
 	// and win over the declared defaults.
 	RecipeInputs map[string]string
+
+	// MaterialRef selects material a run should take from the local archive
+	// instead of discovering it (issue #248). It is a comma-separated list of
+	// key=value pairs, for example
+	// "origin=phins-news-bot,from=2026-12-15,to=2026-12-15,limit=50".
+	//
+	// A recipe input of type material wins over a value given here, because
+	// the recipe is the more specific declaration of what the run is for.
+	MaterialRef string
 }
 
 // Plan is the fully wired execution stack for one run.
@@ -249,37 +258,6 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 	searchConfigured := searchSettings.Configured()
 	searchHint := searchConfigHint(searchSettings)
 
-	// Derive the source mode when the caller left it empty (historical CLI
-	// behavior), then enforce the per-mode invariants.
-	mode := intent.SourceMode
-	if mode == "" {
-		mode = run.SourceModeDiscovered
-		if len(urls) > 0 && !searchConfigured {
-			mode = run.SourceModeExplicit
-		} else if len(urls) > 0 {
-			mode = run.SourceModeSupplement
-		}
-	}
-	if len(urls) == 0 && !searchConfigured {
-		return nil, fmt.Errorf("no sources configured: provide --url (repeatable) and/or %s", searchHint)
-	}
-	switch mode {
-	case run.SourceModeExplicit:
-		if len(urls) == 0 {
-			return nil, errors.New("source mode explicit requires at least one --url")
-		}
-	case run.SourceModeSupplement:
-		if len(urls) == 0 {
-			return nil, errors.New("source mode supplement requires at least one --url")
-		}
-	case run.SourceModeDiscovered:
-	default:
-		return nil, fmt.Errorf("invalid source mode %q", mode)
-	}
-	if intent.FollowUp && !searchConfigured {
-		return nil, fmt.Errorf("follow-up is enabled but no search provider is configured (%s)", searchHint)
-	}
-
 	// --- Editorial publication preset (external bundle) -------------------
 	//
 	// The preset contributes its language/renderer only where no higher
@@ -319,6 +297,56 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	// --- Imported material (issue #248) ------------------------------------
+	//
+	// A material reference contributes URLs to the run, so it is resolved once
+	// the recipe's inputs are known — a recipe input may be the one that names
+	// it — and merged into the URL list before the source mode is derived.
+	//
+	// The material becomes ordinary explicit URLs from here on: the pipeline
+	// fetches them like any other source, which keeps one fetch path rather
+	// than a second one that reads the archive behind the researcher's back.
+	// What the archive adds is provenance: the manifest records how much
+	// imported material the run used.
+	material, materialErr := resolveMaterial(ctx, materialDB(r), intent)
+	if materialErr != nil {
+		return nil, materialErr
+	}
+	if material != nil {
+		urls = dedupeURLs(append(material.URLs, urls...))
+	}
+
+	// Derive the source mode when the caller left it empty (historical CLI
+	// behavior), then enforce the per-mode invariants.
+	mode := intent.SourceMode
+	if mode == "" {
+		mode = run.SourceModeDiscovered
+		if len(urls) > 0 && !searchConfigured {
+			mode = run.SourceModeExplicit
+		} else if len(urls) > 0 {
+			mode = run.SourceModeSupplement
+		}
+	}
+	if len(urls) == 0 && !searchConfigured {
+		return nil, fmt.Errorf("no sources configured: provide --url (repeatable) and/or %s", searchHint)
+	}
+	switch mode {
+	case run.SourceModeExplicit:
+		if len(urls) == 0 {
+			return nil, errors.New("source mode explicit requires at least one --url")
+		}
+	case run.SourceModeSupplement:
+		if len(urls) == 0 {
+			return nil, errors.New("source mode supplement requires at least one --url")
+		}
+	case run.SourceModeDiscovered:
+	default:
+		return nil, fmt.Errorf("invalid source mode %q", mode)
+	}
+	if intent.FollowUp && !searchConfigured {
+		return nil, fmt.Errorf("follow-up is enabled but no search provider is configured (%s)", searchHint)
 	}
 
 	// --- Workspace ---------------------------------------------------------
@@ -395,6 +423,22 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 	m, err := run.NewManifest(*mp)
 	if err != nil {
 		return nil, fmt.Errorf("creating run manifest: %w", err)
+	}
+
+	// The manifest says where the run's material came from. Without it, an
+	// article written from an imported corpus and one written from a web
+	// search look identical in the run record, and the difference is the
+	// first thing a correction has to establish.
+	if material != nil {
+		if err := m.RecordMaterial(run.Material{
+			Ref:    material.Ref,
+			Origin: material.Origin,
+			Count:  len(material.URLs),
+			From:   material.From,
+			To:     material.To,
+		}, now); err != nil {
+			return nil, fmt.Errorf("recording imported material: %w", err)
+		}
 	}
 
 	// --- Stage services ----------------------------------------------------
@@ -607,6 +651,11 @@ func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Overrid
 
 	if r.archiveDB, r.archiveSet, err = resolve(config.SettingArchiveDBPath); err != nil {
 		return nil, err
+	}
+	// The default path is not a configuration (issue #248): a run may only
+	// read an archive the operator named.
+	if _, source, err := cfg.Resolve(config.SettingArchiveDBPath, ov(config.SettingArchiveDBPath)); err == nil {
+		r.archiveExplicit = r.archiveDB != "" && source != "default" && source != "unset"
 	}
 	if r.archiveTopK, _, err = resolveInt(config.SettingArchiveTopK); err != nil {
 		return nil, err

@@ -38,6 +38,7 @@ var archiveCmd = &cobra.Command{
 This command provides three main operations:
 
   add       - Archive URLs to the local index
+  import    - Import material collected by another service
   search    - Search archived content semantically
   stats     - Display archive statistics`,
 }
@@ -189,12 +190,22 @@ func init() {
 	addCmd.Flags().IntVar(&aaFlags.parallelFetch, "parallel-fetch", 5, "Number of parallel fetch operations")
 	addCmd.Flags().BoolVar(&aaFlags.progress, "progress", true, "Show progress during archiving")
 
+	// Import subcommand flags
+	importCmd.Flags().StringVarP(&importCmdFlags.file, "file", "f", "", "Record file to import (JSON or NDJSON; '-' or omitted reads stdin)")
+	importCmd.Flags().StringVar(&importCmdFlags.origin, "origin", getEnvOrDefault("IMPORT_ORIGIN", ""), "Service that collected the material, recorded as the provenance of every imported document")
+	importCmd.Flags().StringVar(&importCmdFlags.recordFormat, "record-format", "auto", "Record shape: 'auto', 'json' or 'ndjson'")
+	importCmd.Flags().BoolVar(&importCmdFlags.dryRun, "dry-run", false, "Count what would be imported without writing anything")
+	importCmd.Flags().BoolVar(&importCmdFlags.noEmbed, "no-embed", false, "Archive the documents without calling the embedding service")
+	importCmd.Flags().BoolVar(&importCmdFlags.progress, "progress", true, "Report each record as it is imported")
+	importCmd.Flags().IntVar(&importCmdFlags.maxRejections, "max-rejections", 20, "How many rejected records to list before summarising the rest")
+
 	// Search subcommand flags
 	searchCmd.Flags().StringVarP(&asFlags.query, "query", "q", "", "Search query text")
 	searchCmd.Flags().BoolVar(&asFlags.fromStdin, "from-stdin", false, "Read query from stdin")
 
 	// Add subcommands to archive command
 	archiveCmd.AddCommand(addCmd)
+	archiveCmd.AddCommand(importCmd)
 	archiveCmd.AddCommand(searchCmd)
 	archiveCmd.AddCommand(statsCmd)
 

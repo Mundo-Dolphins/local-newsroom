@@ -145,10 +145,21 @@ type SecurityPolicy struct {
 	MaxStreams int
 }
 
-// DefaultMaxBodyBytes is the body bound the security policy applies. It is the
-// API's own bound (MaxBodyBytes): recipe input values and approval notes are
-// short, and anything larger is malformed or abusive.
-const DefaultMaxBodyBytes = MaxBodyBytes
+// DefaultMaxBodyBytes is the body bound the security policy applies: the
+// largest bound any route on this surface accepts.
+//
+// The middleware is a coarse guard, not the contract. Every handler enforces
+// the bound its own route documents — MaxBodyBytes for recipe input and
+// approval notes, MaxSourceBodyBytes for a corpus — and each of those reads at
+// most its own bound plus one byte, so raising the coarse bound cannot make a
+// handler read more than it says it will.
+//
+// It has to be the largest, not the smallest: sized at the ordinary bound it
+// would refuse POST /api/v1/sources before the handler ran, and a route that
+// refuses the first article is not an import route. The coarse bound is still
+// what stops an unbounded body, which is a memory problem no handler can
+// refuse politely.
+const DefaultMaxBodyBytes = MaxSourceBodyBytes
 
 // resolved returns the policy with its defaults filled in.
 func (p SecurityPolicy) resolved() SecurityPolicy {

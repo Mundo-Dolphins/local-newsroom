@@ -103,10 +103,10 @@ explicitly. See [section 7](#7-security).
   | 404 | `not_found` | the recipe or the run does not exist |
   | 405 | — | wrong method (Go's router answers this itself) |
   | 409 | `conflict` | another run or publication cycle is in flight (see below) |
-  | 413 | `too_large` | the request body is larger than the bound (64 KiB) |
+  | 413 | `too_large` | the request body is larger than the bound (see Request bounds in §7) |
   | 429 | `too_many_requests` | the event streams are all open (see §7) |
   | 500 | `internal` | the request was fine, the server could not satisfy it |
-  | 501 | `not_available` | the server was started without a publication surface |
+  | 501 | `not_available` | the server was started without a publication surface, or with no archive configured (`POST /api/v1/sources`) |
 
 - **No secrets.** The API serves configuration *flags* and endpoint URLs, never
   credentials. `GET /api/v1/info` has a fixed key set; adding a
@@ -300,6 +300,68 @@ The body is optional; an empty body means "no inputs".
 
 The profile may travel in the body or in `?profile=`; the query parameter wins.
 The body is bounded to 64 KiB.
+
+### `POST /api/v1/sources`
+
+Imports material another service already collected — an RSS collector, a wire
+service, a scraping bot — into the archive, instead of the newsroom
+re-fetching those articles from the web. This is the HTTP half of
+`newsroom archive import`; both drive the same `app.ImportSources` pipeline, so
+a batch arrives chunked and embedded identically either way.
+
+```json
+{
+  "origin": "phins-news-bot",
+  "format": "auto",
+  "dry_run": false,
+  "records": [
+    { "url": "https://example.com/a", "title": "A",
+      "published_at": "2026-12-15T08:30:00Z",
+      "body": "The body of the article.", "tags": ["nfl"] }
+  ]
+}
+```
+
+`records` holds the batch: a JSON array, a bare object, or an envelope
+(`{"version":1,"origin":"…","records":[…]}`). `format` is `auto`, `json` or
+`ndjson` and defaults to `auto`, which reads the shape from the payload rather
+than from any file name. `origin` may be omitted when the envelope declares it.
+
+The route answers **200, not 202**. The import is synchronous, and a batch
+whose records were all refused still answers 200 with the per-record reasons:
+the request was well formed, the records were not. A collector cannot repair its
+corpus without those reasons, so they are the response rather than a footnote.
+
+```json
+{
+  "origin": "phins-news-bot", "dry_run": false,
+  "accepted": 3, "imported": 2, "updated": 1, "unchanged": 0, "rejected": 1,
+  "rejections": [
+    { "position": 4, "url": "https://example.com/x", "code": "body_empty",
+      "reason": "record 4: body is empty" }
+  ]
+}
+```
+
+`skipped`, `not_embedded`, `rejections` and `embedding_failures` are omitted
+when empty. An **embedding failure is not a rejection**: the document is
+archived and text-searchable either way, and is reported under
+`not_embedded` / `embedding_failures`.
+
+The body is bounded to **16 MiB**, deliberately far above the 64 KiB ordinary
+bound — that bound is sized for recipe input and would refuse the first
+article — but it is still a bound, because an unbounded body is a memory
+problem the server cannot refuse politely. One byte past the limit is read so
+the excess is *seen*: **413** `too_large` rather than a truncated
+import that reports success.
+
+A server with no archive configured answers **501** `not_available` rather than
+leaving the route unmounted. A collector pointed at a newsroom that cannot
+accept material should be told so, not left retrying a route that does not
+exist.
+
+The record format, the rejection codes and the idempotence rules are
+documented in [Importing external sources](imported-sources.md).
 
 ## 4. Run lifecycle
 
@@ -674,7 +736,17 @@ API and the shell are `no-store`.
 
 | Bound | Value | Answer when exceeded |
 | --- | --- | --- |
-| Request body | 64 KiB (`webapi.MaxBodyBytes`) | **413** `too_large` — refused before the handler reads it when the length is declared, by the decoder when it is not |
+| Request body (middleware) | 16 MiB (`webapi.DefaultMaxBodyBytes`) | **413** `too_large`, refused before the handler runs — but only when `Content-Length` is declared |
+| Request body (per route) | 64 KiB (`webapi.MaxBodyBytes`) | **413** `too_large` — read one byte past the bound, so the excess is seen rather than truncated |
+| Source import body | 16 MiB (`webapi.MaxSourceBodyBytes`) | **413** `too_large`; a chunked upload declares no length, so for it the handler is the only bound |
+
+The middleware bound is the **largest** bound any route accepts, not the
+smallest: sized at the ordinary 64 KiB it would refuse `POST /api/v1/sources`
+before the handler ran, and a route that refuses the first article is not an
+import route. Each handler still reads at most its own bound plus one byte, so
+raising the coarse bound cannot make any handler read more than it documents.
+A body with no declared length reaches the handler, which enforces the bound
+its own route states.
 | Concurrent event streams | 16 (`webapi.DefaultMaxStreams`) | **429** `too_many_requests` with `Retry-After: 5` |
 | Request headers | 10 s | connection closed |
 | Request body read | 30 s | connection closed |

@@ -746,6 +746,28 @@ echo "AI regulations 2024" | newsroom archive search --from-stdin
 
 Optionally enables reranking for improved accuracy using a cross-encoder model.
 
+#### Import material collected elsewhere
+
+Import articles another service already collected — for example the
+`phins-news-bot` corpus — instead of fetching them from the web.
+
+```bash
+# Import a JSON envelope or an NDJSON stream (auto-detected from the payload)
+newsroom archive import --file corpus.ndjson --origin phins-news-bot
+
+# Read stdin, embed, and report each record
+cat corpus.json | newsroom archive import --origin phins-news-bot
+
+# Count what would be imported without writing anything
+newsroom archive import --file corpus.ndjson --origin phins-news-bot --dry-run
+```
+
+The same path is available over HTTP as `POST /api/v1/sources`.
+
+The contract is a **record format**, not a shared database file: the collector
+keeps writing its own database and the newsroom stays the only writer of
+`archive.db`. See [Importing external sources](docs/imported-sources.md).
+
 #### Archive Statistics
 
 Display statistics about the local archive.
@@ -788,6 +810,18 @@ echo "$TOPIC" | newsroom archive search --from-stdin
 ```
 
 ### Flags
+
+#### Import flags (`archive import`)
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-f, --file` | stdin | Record file to import (JSON or NDJSON; `-` or omitted reads stdin) |
+| `--origin` | - | Service that collected the material, recorded as the provenance of every imported document |
+| `--record-format` | `auto` | Record shape: `auto`, `json` or `ndjson` |
+| `--dry-run` | `false` | Count what would be imported without writing anything |
+| `--no-embed` | `false` | Archive the documents without calling the embedding service |
+| `--progress` | `true` | Report each record as it is imported |
+| `--max-rejections` | `20` | How many rejected records to list before summarising the rest |
 
 #### Global Flags (all archive commands)
 

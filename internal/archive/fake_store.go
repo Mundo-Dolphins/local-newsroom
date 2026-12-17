@@ -316,6 +316,57 @@ func (f *FakeStore) ListDocuments(ctx context.Context, limit int) ([]*ArchiveDoc
 	return docs, nil
 }
 
+// ListImported implements Store.ListImported.
+//
+// The fake reproduces the SQL store's one surprising rule rather than hiding
+// it: a date-bounded selection never returns material with no publication
+// date. A test that selects by day against a fake that returns undated
+// documents would be testing a different archive than the one that runs.
+func (f *FakeStore) ListImported(ctx context.Context, filter ImportedFilter) ([]*ArchiveDocument, error) {
+	if f.shouldFail("ListImported") {
+		return nil, f.errors["ListImported"]
+	}
+
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	from, to := "", ""
+	if !filter.From.IsZero() {
+		from = filter.From.UTC().Format(timeFormat)
+	}
+	if !filter.To.IsZero() {
+		to = filter.To.UTC().Format(timeFormat)
+	}
+
+	docs := make([]*ArchiveDocument, 0, len(f.documents))
+	for _, doc := range f.documents {
+		if filter.Origin != "" && doc.SourceProvenance.Origin != filter.Origin {
+			continue
+		}
+		pub := doc.SourceProvenance.PublishedAt
+		if from != "" && (pub == "" || pub < from) {
+			continue
+		}
+		if to != "" && (pub == "" || pub > to) {
+			continue
+		}
+		docs = append(docs, doc)
+	}
+
+	sort.Slice(docs, func(i, j int) bool {
+		pi, pj := docs[i].SourceProvenance.PublishedAt, docs[j].SourceProvenance.PublishedAt
+		if pi != pj {
+			return pi > pj // newest first, matching the SQL store
+		}
+		return docs[i].SourceProvenance.SourceURL < docs[j].SourceProvenance.SourceURL
+	})
+
+	if filter.Limit > 0 && filter.Limit < len(docs) {
+		docs = docs[:filter.Limit]
+	}
+	return docs, nil
+}
+
 // DocumentExists implements Store.DocumentExists.
 func (f *FakeStore) DocumentExists(ctx context.Context, id StableDocumentID) (bool, error) {
 	f.mu.RLock()

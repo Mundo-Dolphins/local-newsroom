@@ -219,7 +219,17 @@ func Mount(mux *http.ServeMux, svc Service) {
 // can add its own routes (health check, static SPA) around them and wrap the
 // whole thing in middleware.
 func MountWith(mux *http.ServeMux, svc Service, pub PublicationService) {
-	s := &server{svc: svc, pub: pub, sseInterval: sseInterval}
+	MountSources(mux, svc, pub, nil)
+}
+
+// MountSources registers the /api/v1 routes including the source import route
+// (issue #248).
+//
+// A nil importer leaves the route answering 501 rather than disappearing: a
+// collector pointed at a newsroom with no archive configured should be told
+// so, not left retrying against a route that does not exist.
+func MountSources(mux *http.ServeMux, svc Service, pub PublicationService, sources SourceImporter) {
+	s := &server{svc: svc, pub: pub, sources: sources, sseInterval: sseInterval}
 	s.mount(mux)
 }
 
@@ -228,6 +238,9 @@ type server struct {
 	svc Service
 	// pub is the publication surface, nil when this server cannot publish.
 	pub PublicationService
+	// sources is the archive-import surface, nil when this server has no
+	// archive to import into.
+	sources SourceImporter
 	// sseInterval is how often the event stream re-reads a run's manifest.
 	sseInterval time.Duration
 	// streams holds one slot per open event stream, bounding how many a
@@ -278,6 +291,8 @@ func (s *server) mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+APIVersion+"/recipes", s.handleRecipes)
 	mux.HandleFunc("GET "+APIVersion+"/recipes/{id}", s.handleRecipe)
 	mux.HandleFunc("POST "+APIVersion+"/recipes/{id}/validate", s.write(s.handleValidate))
+	// Material collected elsewhere (issue #248).
+	mux.HandleFunc("POST "+APIVersion+"/sources", s.write(s.handleSourceImport))
 	mux.HandleFunc(APIVersion+"/runs", s.write(s.handleRuns))
 	mux.HandleFunc("GET "+APIVersion+"/runs/{id}", s.handleRunDetail)
 	mux.HandleFunc("GET "+APIVersion+"/runs/{id}/artifacts", s.handleRunArtifacts)

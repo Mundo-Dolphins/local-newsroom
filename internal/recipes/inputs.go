@@ -236,6 +236,14 @@ func coerceValue(in Input, raw string) (string, error) {
 		}
 		return v, nil
 
+	case InputTypeMaterial:
+		// The shape is checked where it is used, because reading it means
+		// reading the archive; here only the emptiness is knowable.
+		if v == "" {
+			return "", fmt.Errorf("must name the imported material to use")
+		}
+		return v, nil
+
 	default:
 		return "", fmt.Errorf("unknown input type %q", in.Type)
 	}

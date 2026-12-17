@@ -246,6 +246,15 @@ const (
 	InputTypeWeek = "week"
 	// InputTypeURL accepts a single absolute http(s) URL.
 	InputTypeURL = "url"
+	// InputTypeMaterial selects material a run should take from the local
+	// archive instead of discovering it (issue #248).
+	//
+	// The value is a comma-separated list of key=value pairs, for example
+	// "origin=phins-news-bot,from=2026-12-15,to=2026-12-15,limit=50". The
+	// recipe layer only requires that it is a non-empty string: parsing it
+	// needs the archive layer, and a recipe bundle must stay loadable on a
+	// machine that has no archive configured.
+	InputTypeMaterial = "material"
 )
 
 // SourcePolicy constrains how a run obtains sources. Every field only ADDS

@@ -97,27 +97,32 @@ type runResolved struct {
 	fetchMaxWords                int
 	archiveDB                    string
 	archiveSet                   bool
-	archiveTopK                  int
-	memoryEnabled                bool
-	memorySet                    bool
-	memoryDBPath                 string
-	memoryMaxEntities            int
-	factCheckEnabled             bool
-	factCheckMaxPostGraphemes    int
-	factCheckNameExceptions      []string
-	profilesRoot                 string
-	profilesName                 string
-	profilesNameSet              bool
-	bundleRoot                   string
-	publication                  string
-	language                     string
-	languageSource               string
-	temperature                  float64
-	maxTokens                    int
-	tone                         string
-	format                       string
-	formatSource                 string
-	quality                      float64
+	// archiveExplicit reports whether the operator configured an archive path
+	// rather than the built-in default applying. A material reference is only
+	// honoured against an archive the operator asked for: reading a default
+	// path would create an archive file nobody configured.
+	archiveExplicit           bool
+	archiveTopK               int
+	memoryEnabled             bool
+	memorySet                 bool
+	memoryDBPath              string
+	memoryMaxEntities         int
+	factCheckEnabled          bool
+	factCheckMaxPostGraphemes int
+	factCheckNameExceptions   []string
+	profilesRoot              string
+	profilesName              string
+	profilesNameSet           bool
+	bundleRoot                string
+	publication               string
+	language                  string
+	languageSource            string
+	temperature               float64
+	maxTokens                 int
+	tone                      string
+	format                    string
+	formatSource              string
+	quality                   float64
 }
 
 // newLLMClient builds the client the pipeline holds from the resolved run

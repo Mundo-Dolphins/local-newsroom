@@ -115,6 +115,17 @@ func resolveRecipe(r *runResolved, preset *editorial.Preset, intent Intent) (*ru
 		}
 	}
 
+	// Material selection (issue #248): a recipe may declare an input of type
+	// material, which names the imported material the run should read.
+	//
+	// It wins over a value given on the command line, because the recipe is
+	// the more specific declaration of what this run is for — a daily digest
+	// recipe always reads the same corpus, and an operator typing --url
+	// alongside it is adding to that, not replacing it.
+	if ref := materialRefOf(inputs); ref != "" {
+		intent.MaterialRef = ref
+	}
+
 	inputValues := make(map[string]string, len(inputs))
 	for _, in := range inputs {
 		inputValues[in.Name] = in.Value
@@ -262,4 +273,18 @@ func shortHash(h string) string {
 		return h[:12] + "\u2026"
 	}
 	return h
+}
+
+// materialRefOf returns the value of the recipe's material input, if any.
+//
+// A recipe declares at most one input of type material: the resolved inputs are
+// scanned in declaration order, so the first one wins and the order is stable
+// rather than map order.
+func materialRefOf(inputs []recipes.ResolvedInput) string {
+	for _, in := range inputs {
+		if in.Type == recipes.InputTypeMaterial {
+			return strings.TrimSpace(in.Value)
+		}
+	}
+	return ""
 }
