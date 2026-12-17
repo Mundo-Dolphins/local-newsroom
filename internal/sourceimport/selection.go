@@ -170,12 +170,26 @@ var EndOfDay = time.Date(0, 1, 1, 23, 59, 59, int(time.Second)-1, time.UTC)
 // archive compares publication dates as ISO-8601 text and "up to midnight at
 // the start of the day" excludes the whole day.
 func (s MaterialSelection) Filter() archive.ImportedFilter {
-	to := s.To
-	if s.toDay && !to.IsZero() {
-		to = time.Date(to.Year(), to.Month(), to.Day(),
-			EndOfDay.Hour(), EndOfDay.Minute(), EndOfDay.Second(), EndOfDay.Nanosecond(), time.UTC)
+	return archive.ImportedFilter{
+		Origin: s.Origin,
+		From:   s.From,
+		To:     s.EffectiveTo(),
+		Limit:  s.EffectiveLimit(),
 	}
-	return archive.ImportedFilter{Origin: s.Origin, From: s.From, To: to, Limit: s.EffectiveLimit()}
+}
+
+// EffectiveTo returns the upper bound a selection actually applies.
+//
+// It is exported because a caller other than Select needs the same widening —
+// the corpus retrieval path builds its own window out of a rendered material
+// reference, and a second implementation of "a bare date means the whole day"
+// would eventually disagree with this one about which articles a day contains.
+func (s MaterialSelection) EffectiveTo() time.Time {
+	if !s.toDay || s.To.IsZero() {
+		return s.To
+	}
+	return time.Date(s.To.Year(), s.To.Month(), s.To.Day(),
+		EndOfDay.Hour(), EndOfDay.Minute(), EndOfDay.Second(), EndOfDay.Nanosecond(), time.UTC)
 }
 
 // isBareDate reports whether a bound was written as a day rather than an

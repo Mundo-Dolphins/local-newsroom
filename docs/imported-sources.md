@@ -287,3 +287,21 @@ the operator has never heard of — the first import would create `./archive.db`
 in whatever directory the process happened to be running in. Until a path is
 configured, `App.ArchiveConfigured()` is false and the HTTP import route
 answers 501.
+## Reading it back
+
+Importing is only half of it. A recipe turns the corpus into material a run
+reads, with citations that survive to the artifact:
+
+```yaml
+retrieval:
+  mode: corpus
+  origin: phins-news-bot
+  from: "{day}"
+  to: "{day}"
+  top_k: 6
+```
+
+Retrieval is off by default, the corpus is narrowed by `origin` and publication
+date before it is ranked, and a claim citing a chunk the run never retrieved
+fails the fact check. See
+[Retrieval over the imported corpus](corpus-retrieval.md).

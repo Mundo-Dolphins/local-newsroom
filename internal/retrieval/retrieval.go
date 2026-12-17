@@ -188,6 +188,31 @@ type RetrievalQuery struct {
 	// Limit is the maximum number of results to return.
 	// If 0 or negative, the config TopK is used.
 	Limit int
+
+	// MinScore excludes candidates whose similarity falls below it.
+	//
+	// It is part of the query rather than of the retriever's configuration
+	// because the same retriever serves several callers, and one caller's
+	// relevance floor is another caller's mistake. Mutating shared
+	// configuration per query would also make concurrent retrievals disagree
+	// with each other about what counts as relevant.
+	//
+	// DocumentIDs restricts retrieval to chunks belonging to these documents.
+	// Empty means every embedded chunk in the archive.
+	//
+	// Scoping belongs in the query rather than in a pre-filtered chunk list
+	// because the caller knows *which material it wants* and the retriever
+	// knows how to score it; handing the retriever a list it cannot check
+	// would make a scoping mistake invisible.
+	DocumentIDs []archive.StableDocumentID
+
+	// MinScoreSet distinguishes "no floor" from "a floor of zero": a floor of
+	// zero is a real setting, since it drops passages that share nothing with
+	// the query, and it cannot be told apart from an unset field.
+	//
+	// When MinScoreSet is false the configuration's MinRelevanceScore applies.
+	MinScore    float64
+	MinScoreSet bool
 }
 
 // SemanticRetriever performs semantic search over the archive.
@@ -311,6 +336,8 @@ func (r *SemanticRetriever) Retrieve(ctx context.Context, query RetrievalQuery) 
 		return nil, fmt.Errorf("failed to get chunks with embeddings: %w", err)
 	}
 
+	chunks = restrictChunks(chunks, query.DocumentIDs)
+
 	if len(chunks) == 0 {
 		return &Result{
 			Hits:      []Hit{},
@@ -333,12 +360,16 @@ func (r *SemanticRetriever) Retrieve(ctx context.Context, query RetrievalQuery) 
 		}, nil
 	}
 
-	// Apply minimum relevance filter
-	if r.config.MinRelevanceScore > 0 {
-		candidates = r.filterByScore(candidates, r.config.MinRelevanceScore)
+	// Apply the relevance floor the query asked for, or the configured one.
+	minScore := r.config.MinRelevanceScore
+	if query.MinScoreSet {
+		minScore = query.MinScore
+	}
+	if minScore > 0 {
+		candidates = r.filterByScore(candidates, minScore)
 	}
 
-	// Rerank if configured
+	// Rerank if configured.
 	reranked := false
 	if r.config.Reranker != nil && len(candidates) > limit {
 		candidates, reranked, err = r.rerankCandidates(ctx, query.Text, candidates, limit)
@@ -588,6 +619,28 @@ func (r *SemanticRetriever) buildHits(ctx context.Context, candidates []candidat
 	}
 
 	return hits, nil
+}
+
+// restrictChunks keeps only the chunks of the documents the query named.
+//
+// An empty list means "no restriction", not "no documents": a caller that did
+// not scope the query gets the whole archive, and a caller that did gets only
+// what it asked for.
+func restrictChunks(chunks []archive.Chunk, documentIDs []archive.StableDocumentID) []archive.Chunk {
+	if len(documentIDs) == 0 {
+		return chunks
+	}
+	wanted := make(map[archive.StableDocumentID]bool, len(documentIDs))
+	for _, id := range documentIDs {
+		wanted[id] = true
+	}
+	out := make([]archive.Chunk, 0, len(chunks))
+	for _, c := range chunks {
+		if wanted[c.DocumentStableID] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // candidate holds an intermediate candidate for retrieval.

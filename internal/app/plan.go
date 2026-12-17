@@ -299,6 +299,18 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 		}
 	}
 
+	// --- Archive retrieval (issue #249) ------------------------------------
+	//
+	// The query is resolved here, once, because the recipe's templates are
+	// written against its inputs and the inputs are only now known. Recording
+	// it on the manifest is what makes a resumed run read the same material
+	// the original run read: a resumed run that re-rendered "{date}" against a
+	// different day would quietly read a different corpus.
+	retrieval, err := resolveRetrieval(retrievalSpec(serviceRecipe), serviceRecipeInputs)
+	if err != nil {
+		return nil, err
+	}
+
 	// --- Imported material (issue #248) ------------------------------------
 	//
 	// A material reference contributes URLs to the run, so it is resolved once
@@ -375,6 +387,11 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 		quality = r.quality
 	}
 	archiveEnabled := r.archiveSet && r.archiveDB != ""
+	// A corpus run has to be able to open the archive: the query is only
+	// honoured when there is something to read it from.
+	if retrieval != nil && !archiveEnabled {
+		return nil, errors.New("retrieval mode corpus was requested but no archive is configured (archive.db_path)")
+	}
 	snapPairs := [][2]string{
 		{orchestrator.SettingRunFormat, format},
 		{orchestrator.SettingRunFollowUp, strconv.FormatBool(intent.FollowUp)},
@@ -387,6 +404,11 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 	for _, p := range snapPairs {
 		if err := snap.Set(p[0], p[1]); err != nil {
 			return nil, fmt.Errorf("recording run parameter %s: %w", p[0], err)
+		}
+	}
+	if summary := retrievalSummary(retrieval); summary != "" {
+		if err := snap.Set(orchestrator.SettingRunRetrieval, summary); err != nil {
+			return nil, fmt.Errorf("recording run parameter %s: %w", orchestrator.SettingRunRetrieval, err)
 		}
 	}
 	// The publication preset identity is recorded in the snapshot (the hash
@@ -465,6 +487,7 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 		profile:        profileInst,
 		recipe:         serviceRecipe,
 		recipeInputs:   serviceRecipeInputs,
+		retrieval:      retrieval,
 	})
 	if err != nil {
 		return nil, err
@@ -658,6 +681,27 @@ func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Overrid
 		r.archiveExplicit = r.archiveDB != "" && source != "default" && source != "unset"
 	}
 	if r.archiveTopK, _, err = resolveInt(config.SettingArchiveTopK); err != nil {
+		return nil, err
+	}
+	// The embedding endpoint (issue #249). A run that reads the corpus has to
+	// query with the model that embedded it, and a corpus embedded by one
+	// model cannot be ranked by a different one.
+	if r.embedBaseURL, _, err = resolve(config.SettingEmbeddingBaseURL); err != nil {
+		return nil, err
+	}
+	if r.embedModel, _, err = resolve(config.SettingEmbeddingModel); err != nil {
+		return nil, err
+	}
+	if r.embedAPIKey, _, err = resolve(config.SettingEmbeddingAPIKey); err != nil {
+		return nil, err
+	}
+	if r.embedTimeout, _, err = resolveFloat(config.SettingEmbeddingTimeout); err != nil {
+		return nil, err
+	}
+	if r.rerankEnabled, _, err = resolveBool(config.SettingRerankEnabled); err != nil {
+		return nil, err
+	}
+	if r.rerankModel, _, err = resolve(config.SettingRerankModel); err != nil {
 		return nil, err
 	}
 

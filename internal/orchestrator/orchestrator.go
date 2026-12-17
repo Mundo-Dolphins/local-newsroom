@@ -69,6 +69,10 @@ const (
 	SettingRunArchiveEnabled = "run.archive_enabled"
 	SettingRunMaxSources     = "run.max_sources"
 	SettingRunPublication    = "run.publication"
+	// SettingRunRetrieval records the archive query a run read (issue #249).
+	// It is only recorded for a run that actually read the corpus, so its
+	// absence means "this run read no corpus" rather than "the record lost it".
+	SettingRunRetrieval = "run.retrieval"
 )
 
 // Output format values accepted by the render stage.
