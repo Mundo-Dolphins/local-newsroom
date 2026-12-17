@@ -67,6 +67,7 @@ continue from where it stopped.`,
 type runFlags struct {
 	topic         string
 	urls          []string
+	materialRef   string
 	profile       string
 	profileRoot   string
 	publication   string
@@ -122,6 +123,7 @@ func init() {
 	f := runCmd.Flags()
 	f.StringVarP(&rf.topic, "topic", "t", "", "editorial topic (required unless --resume is given)")
 	f.StringArrayVarP(&rf.urls, "url", "u", nil, "explicit source URL (repeatable)")
+	f.StringVar(&rf.materialRef, "material-ref", "", "use imported material from the archive: origin=…,from=YYYY-MM-DD,to=YYYY-MM-DD,limit=N")
 	f.StringVar(&rf.profile, "profile", "", "editorial profile: <publication>/<author> or <author> (default: profiles.name from the configuration chain)")
 	f.StringVar(&rf.format, "format", "", "output format: article, thread, or hybrid (default: output_format from the configuration chain)")
 	f.StringVar(&rf.workspace, "workspace", "default", "workspace name")
@@ -293,6 +295,7 @@ func doRunNew(ctx context.Context, cmd *cobra.Command) error {
 		ProfileSpec:      rf.profile,
 		Format:           rf.format,
 		URLs:             rf.urls,
+		MaterialRef:      rf.materialRef,
 		FollowUp:         rf.followUp,
 		QualityThreshold: rf.quality,
 		Workspace:        run.Workspace{Name: wsName, Path: root},

@@ -216,6 +216,9 @@ rerank:
 # Archive: local SQLite store of archived documents.
 # ---------------------------------------------------------------------------
 archive:
+  # db_path must be set explicitly for imported material to work: the built-in
+  # default is not treated as a configuration, so a newsroom that never named
+  # an archive will not silently start writing one.
   db_path: ./archive.db
   top_k: 5
   format: text           # text | json (search & stats output)

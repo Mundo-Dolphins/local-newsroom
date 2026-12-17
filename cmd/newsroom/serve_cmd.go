@@ -21,6 +21,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/sourceimport"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/webapi"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/webui"
 )
@@ -217,7 +218,14 @@ func serveHandler(session *tuiApp, token string, hosts webapi.HostPolicy) (http.
 	//
 	// Every state-changing route — approving a publication above all — is
 	// behind the API's own same-origin guard (issue #179).
-	webapi.MountWith(mux, session.App, newWebPublication(session))
+	// The import surface is offered only when an archive is configured: a
+	// newsroom with no archive answers 501 rather than accepting a batch and
+	// refusing every record in it.
+	var sources webapi.SourceImporter
+	if session.ArchiveConfigured() {
+		sources = &appSourceImporter{app: session.App}
+	}
+	webapi.MountSources(mux, session.App, newWebPublication(session), sources)
 	// The SPA is the fallback: deep links, refreshes and unknown client-side
 	// routes all render the app. "/" is the least specific pattern Go's mux
 	// knows, so every API route keeps precedence over it.
@@ -312,4 +320,54 @@ func serveUntilSignal(ctx context.Context, ln net.Listener, handler http.Handler
 		return shutdownErr
 	}
 	return nil
+}
+
+// appSourceImporter bridges the web API's import route onto the application.
+//
+// The API layer describes the request in wire terms — a payload, an origin, a
+// dry run — and the application owns the pipeline that reads it, so an import
+// over HTTP chunks and embeds exactly as `newsroom archive import` does.
+type appSourceImporter struct {
+	app *app.App
+}
+
+// ImportSources imports a batch a collector sent.
+func (i *appSourceImporter) ImportSources(ctx context.Context, req webapi.SourceImportRequest) (webapi.SourceImportResponse, error) {
+	res, err := i.app.ImportSources(ctx, app.SourceImportRequest{
+		Payload: []byte(req.Records),
+		Format:  req.Format,
+		Origin:  req.Origin,
+		DryRun:  req.DryRun,
+		Embed:   true,
+	})
+	if err != nil {
+		return webapi.SourceImportResponse{}, err
+	}
+	return webapi.SourceImportResponse{
+		Origin:            res.Origin,
+		DryRun:            res.DryRun,
+		Accepted:          res.Accepted,
+		Imported:          res.Imported,
+		Updated:           res.Updated,
+		Unchanged:         res.Unchanged,
+		Skipped:           res.Skipped,
+		NotEmbedded:       res.NotEmbedded,
+		Rejected:          len(res.Rejections),
+		Rejections:        sourceRejections(res.Rejections),
+		EmbeddingFailures: sourceRejections(res.EmbeddingFailures),
+	}, nil
+}
+
+// sourceRejections projects import rejections onto the wire type.
+func sourceRejections(in []sourceimport.Rejection) []webapi.RejectionResponse {
+	out := make([]webapi.RejectionResponse, 0, len(in))
+	for _, rej := range in {
+		out = append(out, webapi.RejectionResponse{
+			Position: rej.Position,
+			URL:      rej.URL,
+			Code:     rej.Code,
+			Reason:   rej.Reason,
+		})
+	}
+	return out
 }

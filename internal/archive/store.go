@@ -89,6 +89,18 @@ type Store interface {
 	// DocumentExists checks if a document exists in the archive.
 	DocumentExists(ctx context.Context, id StableDocumentID) (bool, error)
 
+	// ListImported retrieves imported documents by the service that supplied
+	// them and the day they were published (issue #248).
+	//
+	// Results are ordered by publication date descending and then by source
+	// URL, so the selection is stable across runs: the same filter always
+	// yields the same material in the same order.
+	//
+	// A document with no publication date is never returned by a filter that
+	// bounds a date. Guessing when material was published would put the wrong
+	// day's news into an article.
+	ListImported(ctx context.Context, filter ImportedFilter) ([]*ArchiveDocument, error)
+
 	// Chunk operations --------------------------------------------------------
 
 	// GetChunk retrieves a chunk by its stable ID.

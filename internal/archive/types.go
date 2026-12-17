@@ -28,6 +28,7 @@
 package archive
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"strings"
@@ -157,6 +158,32 @@ type SourceProvenance struct {
 	// ExtractionMetadata contains extra provenance from the extraction process.
 	// Mirrors types.Document.ExtractionMetadata for completeness.
 	ExtractionMetadata map[string]string `json:"extraction_metadata,omitempty"`
+
+	// Origin names the service that supplied the material, when the document
+	// did not come from a fetch of its own (issue #248).
+	//
+	// A fetched document has no origin: the newsroom fetched it, so the fetch
+	// is the whole story. An imported document always has one, because the
+	// reader of the archive cannot tell an imported body from a fetched one
+	// by looking at it — and "where did this text come from" is exactly the
+	// question a correction has to answer.
+	//
+	// Empty means "not recorded". It is never inferred from the URL.
+	Origin string `json:"origin,omitempty"`
+
+	// PublishedAt is when the originating service says the material was
+	// published, in the archive's stored time shape (see FormatStoredTime).
+	//
+	// This is the publisher's date, not the newsroom's. It is deliberately
+	// separate from RetrievedAt (when the newsroom fetched it) and ArchivedAt
+	// (when it was indexed): an article collected last week and published
+	// last month is last month's news, and a recipe selecting "the material of
+	// this day" means the day it was published.
+	//
+	// Empty means the record carried no date. Such a document is never
+	// selected by a day-bounded material reference, because guessing its date
+	// would put the wrong day's news into an article.
+	PublishedAt string `json:"published_at,omitempty"`
 }
 
 // ArchiveDocument represents a normalized document stored in the archive.
@@ -451,4 +478,53 @@ func parseChunkIDInternal(id string) (StableDocumentID, ContentHash, int, int, e
 	}
 
 	return StableDocumentID(parts[1]), ContentHash(parts[2]), position, length, nil
+}
+
+// ImportedDocumentID derives the stable ID of a document that was imported
+// from another service, from the URL the record carried.
+//
+// # Why an imported document is identified by its URL
+//
+// A fetched document's ID is derived from its content (see the chunker), so a
+// changed body produces a new document: for a fetch, a different page is a
+// different reading and keeping both is a feature.
+//
+// An imported document comes from a service that keeps re-sending the same
+// article as it edits it. Deriving the ID from the content there would mean
+// every correction from the collector left the previous copy behind, and the
+// archive would accumulate near-duplicate articles until retrieval returned
+// the stale one first. So the identity is the URL, and re-importing the same
+// URL updates the document that is already there.
+//
+// The URL is hashed rather than used verbatim because the ID is stored in
+// chunk IDs and log lines, and a URL carries query parameters that would make
+// both unreadable — and can carry credentials.
+func ImportedDocumentID(sourceURL string) StableDocumentID {
+	sum := sha256.Sum256([]byte("import:" + sourceURL))
+	return StableDocumentID(fmt.Sprintf("arch:%x", sum[:8]))
+}
+
+// ImportedFilter selects imported material by the service that delivered it
+// and the day it was published.
+//
+// It is the query behind a recipe's material reference: "use the imported
+// material of this day" is a selection over material that is already in the
+// archive, and answering it with a semantic search would be answering a
+// different question.
+type ImportedFilter struct {
+	// Origin is the service that supplied the material. Empty means "any".
+	Origin string
+
+	// From is the earliest publication date, inclusive. Zero means "no
+	// lower bound". Documents with no publication date are never returned by
+	// a bounded selection.
+	From time.Time
+
+	// To is the latest publication date, inclusive. Zero means "no upper
+	// bound".
+	To time.Time
+
+	// Limit bounds the number of documents returned. Zero or negative means
+	// the store's own bound applies.
+	Limit int
 }

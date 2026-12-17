@@ -466,6 +466,18 @@ func ComputeDocumentStableID(doc *types.Document) archive.StableDocumentID {
 	return computeDocumentStableID(doc)
 }
 
+// ComputeChunkID returns the chunk stable ID for a document's chunk.
+//
+// It is exported because a caller that supplies the document itself — an
+// import, which decides the document's identity from the source URL rather than
+// from the content — has to build chunk IDs that agree with that document. Letting
+// such a caller keep the IDs the chunker computed would leave chunks pointing at
+// a document that does not exist, which the database reports as a foreign key
+// violation long after the cause.
+func ComputeChunkID(docID archive.StableDocumentID, contentHash archive.ContentHash, position, length int) archive.StableChunkID {
+	return composeChunkID(docID, contentHash, position, length)
+}
+
 // ComputeContentHash returns the content hash for use in chunk IDs.
 func ComputeContentHash(text string) archive.ContentHash {
 	return computeContentHash(text)

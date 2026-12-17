@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "origin": "phins-news-bot",
+  "records": [
+    {
+      "url": "https://example.com/dolphins-roster-move",
+      "title": "Dolphins make a roster move ahead of Sunday",
+      "published_at": "2026-12-15T08:30:00Z",
+      "body": "The Miami Dolphins announced a roster move on Tuesday, ahead of Sunday's divisional matchup. The club said the change was a football decision and gave no further detail.",
+      "source_type": "rss",
+      "tags": ["nfl", "dolphins", "roster"]
+    },
+    {
+      "url": "https://example.com/dolphins-injury-report",
+      "title": "Injury report: three Dolphins limited in Wednesday practice",
+      "published_at": "2026-12-16",
+      "body": "Three Miami Dolphins were listed as limited in Wednesday's practice, according to the club's official injury report. Two were full participants.",
+      "source_type": "rss",
+      "tags": ["nfl", "dolphins", "injuries"]
+    },
+    {
+      "url": "https://example.com/dolphins-postgame",
+      "title": "Dolphins win the division: what it means for the seed",
+      "published_at": "2026-12-16T21:05:00Z",
+      "body": "Miami secured the division title on Sunday. The win settles the division and leaves the seeding to be decided in the final week of the regular season.",
+      "source_type": "scraped",
+      "tags": ["nfl", "dolphins", "standings"]
+    }
+  ]
+}

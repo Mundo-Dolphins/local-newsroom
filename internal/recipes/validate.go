@@ -131,9 +131,9 @@ func validateInputs(id string, inputs []Input) error {
 func validateInputDef(id string, in Input) error {
 	name := in.Name
 	switch in.Type {
-	case InputTypeString, InputTypeInt, InputTypeDate, InputTypeWeek, InputTypeURL:
+	case InputTypeString, InputTypeInt, InputTypeDate, InputTypeWeek, InputTypeURL, InputTypeMaterial:
 	default:
-		return invalid("inputs."+name+".type", "must be one of string|int|date|week|url, got %q", in.Type)
+		return invalid("inputs."+name+".type", "must be one of string|int|date|week|url|material, got %q", in.Type)
 	}
 	if in.Type == InputTypeString {
 		if len(in.Choices) > 32 {

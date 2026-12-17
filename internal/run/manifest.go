@@ -1069,6 +1069,76 @@ type LLMProvenance struct {
 	Attempts []LLMAttempt `json:"attempts,omitempty"`
 }
 
+// Material records the material a run started from when it came from the
+// local archive rather than from discovery (issue #248).
+//
+// A run that reads imported material is answering a different question from
+// one that searches the open web, and the difference is visible only in the
+// sources. Recording the selection here means a reader of the manifest can tell
+// which service supplied the material, over which day, and how much of it the
+// run was allowed to take — without opening the archive.
+//
+// SECURITY: the reference carries no credential, and every string field is
+// checked for secret-looking material before it is recorded. A material
+// reference names a service and a date range; anything else in it belongs in
+// the URL list, not here.
+type Material struct {
+	// Ref is the material reference the run was given, in canonical form.
+	Ref string `json:"ref,omitempty"`
+
+	// Origin names the collecting service the material came from.
+	Origin string `json:"origin,omitempty"`
+
+	// Count is how many imported sources the run used.
+	Count int `json:"count"`
+
+	// From and To are the inclusive day bounds, in YYYY-MM-DD.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
+}
+
+// Validate checks the material section.
+func (m Material) Validate() error {
+	var errs []error
+	addf := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
+
+	if m.Ref == "" {
+		addf("material records no reference")
+	}
+	if len(m.Ref) > maxMaterialRefLen {
+		addf("material reference %q exceeds %d characters", m.Ref, maxMaterialRefLen)
+	}
+	if m.Ref != "" && LooksLikeSecret(m.Ref) {
+		addf("material reference %q contains secret-looking material", m.Ref)
+	}
+	if len(m.Origin) > maxMaterialFieldLen {
+		addf("material origin %q exceeds %d characters", m.Origin, maxMaterialFieldLen)
+	}
+	if m.Origin != "" && LooksLikeSecret(m.Origin) {
+		addf("material origin %q contains secret-looking material", m.Origin)
+	}
+	if m.Count < 0 {
+		addf("material records a negative count (%d)", m.Count)
+	}
+	for name, v := range map[string]string{"from": m.From, "to": m.To} {
+		if v == "" {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", v); err != nil {
+			addf("material %s %q is not a date (YYYY-MM-DD)", name, v)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// maxMaterialRefLen bounds the recorded material reference.
+const maxMaterialRefLen = 512
+
+// maxMaterialFieldLen bounds the recorded origin service name.
+const maxMaterialFieldLen = 128
+
 // LLMAttempt is one endpoint tried during a completion, in order.
 type LLMAttempt struct {
 	// Provider is the endpoint's configured name.
@@ -1206,6 +1276,11 @@ type Manifest struct {
 	// issue #246). Nil when the run made no recorded completion, which is
 	// also the case for a run that never reached a stage that writes.
 	LLMProvenance *LLMProvenance `json:"llm_provenance,omitempty"`
+
+	// Material records the imported material the run started from (issue
+	// #248). Nil for a run that discovered its sources: only a run whose
+	// material came from the archive carries this.
+	Material *Material `json:"material,omitempty"`
 
 	// Config is the effective configuration snapshot.
 	Config ConfigSnapshot `json:"config"`
@@ -1472,6 +1547,11 @@ func (m *Manifest) Validate() error {
 	}
 	if m.LLMProvenance != nil {
 		if err := m.LLMProvenance.Validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if m.Material != nil {
+		if err := m.Material.Validate(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -1853,6 +1933,30 @@ func (m *Manifest) RecordLLMProvenance(p LLMProvenance, at time.Time) error {
 		m.Warnings = append(m.Warnings, w)
 		trimWarningLog(&m.Warnings)
 	}
+	return nil
+}
+
+// RecordMaterial records the imported material a run started from (issue
+// #248).
+//
+// Valid for a run in any state: the selection is known when the run is
+// planned, long before it finishes, and a run that fails halfway through still
+// wants to say what material it was reading.
+//
+// It replaces any previously recorded selection and advances updated_at. A run
+// that used no imported material records nothing at all — an empty section
+// would read as "material was used and none of it counted".
+func (m *Manifest) RecordMaterial(mat Material, at time.Time) error {
+	if mat.Count == 0 {
+		return nil
+	}
+	if err := mat.Validate(); err != nil {
+		return fmt.Errorf("invalid material record: %w", err)
+	}
+	if err := m.touch(at); err != nil {
+		return err
+	}
+	m.Material = &mat
 	return nil
 }
 

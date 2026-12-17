@@ -40,7 +40,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -305,26 +305,38 @@ type migration struct {
 	Content string
 }
 
-// loadMigrations loads all migration files from the migrations directory.
-func (s *SQLiteStore) loadMigrations() ([]migration, error) {
-	var migrations []migration
+// migrationNameRe is a migration file's name: a numeric version, an
+// underscore, and a description.
+var migrationNameRe = regexp.MustCompile(`^([0-9]+)_.*\.sql$`)
 
-	// Known migration files (list hardcoded to avoid directory listing)
-	migrationFiles := []string{
-		"001_initial_schema.sql",
+// loadMigrations loads the migration files embedded with the binary, ordered
+// by version.
+//
+// The list is read from the embedded filesystem rather than typed out by
+// hand. A hand-kept list silently skips a migration that was added but not
+// listed, and the database then fails much later with "no such column" — a
+// failure that looks like a storage bug and is really an omission in a slice
+// literal three functions away. Reading the directory makes adding a
+// migration file the only thing required to apply it.
+func (s *SQLiteStore) loadMigrations() ([]migration, error) {
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		return nil, fmt.Errorf("failed to list migrations: %w", err)
 	}
 
-	for _, name := range migrationFiles {
-		// Parse version from filename (e.g., "001_initial_schema.sql" -> 1)
-		versionStr := strings.TrimPrefix(strings.Split(name, "_")[0], "0")
-		version, err := strconv.Atoi(versionStr)
-		if err != nil {
+	var migrations []migration
+	for _, entry := range entries {
+		name := entry.Name()
+		match := migrationNameRe.FindStringSubmatch(name)
+		if match == nil {
 			continue
 		}
+		version, err := strconv.Atoi(match[1])
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse the version of migration %s: %w", name, err)
+		}
 
-		// Read migration content from embedded filesystem
-		path := "migrations/" + name
-		fileContent, err := migrationsFS.ReadFile(path)
+		fileContent, err := migrationsFS.ReadFile("migrations/" + name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read migration file %s: %w", name, err)
 		}
@@ -400,6 +412,28 @@ func decodeVector(data []byte) ([]float32, error) {
 // Time formatting constants
 const timeFormat = "2006-01-02 15:04:05.999999999"
 
+// FormatStoredTime renders a timestamp the way the archive stores one.
+//
+// It is exported because a writer outside this package has to produce text in
+// the same shape: the archive compares dates lexicographically (ListImported
+// filters and orders on the stored text), and two writers using two formats
+// produce an ordering that looks like a data bug rather than a format bug.
+//
+// RFC 3339 would be the obvious choice for a timestamp that leaves the process
+// as text, but "2026-12-16T08:30:00Z" and "2026-12-16 08:30:00" do not sort
+// together: at the separator, 'T' is greater than a space, so every RFC 3339
+// value compares greater than every space-separated one and a day-bounded
+// selection returns nothing.
+func FormatStoredTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(timeFormat)
+}
+
+// ParseStoredTime reads a timestamp the archive stored.
+func ParseStoredTime(s string) (time.Time, error) { return parseTime(s) }
+
 func nowUTC() string {
 	return time.Now().UTC().Format(timeFormat)
 }
@@ -453,8 +487,8 @@ func (s *SQLiteStore) CreateDocument(ctx context.Context, doc *ArchiveDocument, 
 		INSERT INTO documents (
 			stable_id, plain_text, plain_text_hash, chunk_count,
 			source_id, source_url, source_type, retrieved_at, extracted_at,
-			archived_at, metadata, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			archived_at, origin, published_at, metadata, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, doc.StableID, doc.PlainText, doc.PlainTextHash, doc.ChunkCount,
 		doc.SourceProvenance.SourceID,
 		doc.SourceProvenance.SourceURL,
@@ -462,6 +496,8 @@ func (s *SQLiteStore) CreateDocument(ctx context.Context, doc *ArchiveDocument, 
 		doc.SourceProvenance.RetrievedAt.UTC().Format(timeFormat),
 		doc.SourceProvenance.ExtractedAt.UTC().Format(timeFormat),
 		doc.ArchivedAt.UTC().Format(timeFormat),
+		doc.SourceProvenance.Origin,
+		doc.SourceProvenance.PublishedAt,
 		s.toJson(doc.Metadata),
 		nowUTC(),
 		nowUTC(),
@@ -518,8 +554,8 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc *ArchiveDocument, 
 		INSERT INTO documents (
 			stable_id, plain_text, plain_text_hash, chunk_count,
 			source_id, source_url, source_type, retrieved_at, extracted_at,
-			archived_at, metadata, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			archived_at, origin, published_at, metadata, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(stable_id) DO UPDATE SET
 			plain_text = excluded.plain_text,
 			plain_text_hash = excluded.plain_text_hash,
@@ -530,6 +566,8 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc *ArchiveDocument, 
 			retrieved_at = excluded.retrieved_at,
 			extracted_at = excluded.extracted_at,
 			archived_at = excluded.archived_at,
+			origin = excluded.origin,
+			published_at = excluded.published_at,
 			metadata = excluded.metadata,
 			updated_at = excluded.updated_at
 	`, doc.StableID, doc.PlainText, doc.PlainTextHash, doc.ChunkCount,
@@ -539,6 +577,8 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc *ArchiveDocument, 
 		doc.SourceProvenance.RetrievedAt.UTC().Format(timeFormat),
 		doc.SourceProvenance.ExtractedAt.UTC().Format(timeFormat),
 		doc.ArchivedAt.UTC().Format(timeFormat),
+		doc.SourceProvenance.Origin,
+		doc.SourceProvenance.PublishedAt,
 		s.toJson(doc.Metadata),
 		nowUTC(),
 		nowUTC(),
@@ -580,8 +620,26 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc *ArchiveDocument, 
 	return tx.Commit()
 }
 
-// GetDocument implements Store.GetDocument.
-func (s *SQLiteStore) GetDocument(ctx context.Context, id StableDocumentID) (*ArchiveDocument, error) {
+// documentColumns is the ordered column list every document read shares.
+//
+// One list, one scan order: three readers of the same table that each name
+// their own columns drift apart the first time a column is added, and the
+// failure is a scan error far from the change that caused it.
+const documentColumns = `plain_text, plain_text_hash, chunk_count,
+			source_id, source_url, source_type,
+			retrieved_at, extracted_at, archived_at,
+			origin, published_at, metadata`
+
+// scanner is the shape sql.Row and sql.Rows share, so one scan helper serves
+// both the single-document read and the list read.
+type scanner interface{ Scan(dest ...any) error }
+
+// scanDocumentRow reads one document row into its contract type.
+//
+// stableID is non-nil for the list reads, which select the identifier
+// alongside the columns; a single-document read already knows the identifier
+// it asked for and passes nil.
+func scanDocumentRow(dst scanner, stableID *string) (*ArchiveDocument, error) {
 	var (
 		plainText     string
 		plainTextHash string
@@ -592,47 +650,25 @@ func (s *SQLiteStore) GetDocument(ctx context.Context, id StableDocumentID) (*Ar
 		retrievedAt   string
 		extractedAt   string
 		archivedAt    string
+		origin        string
+		publishedAt   string
 		metadata      string
 	)
-
-	err := s.db.QueryRow(`
-		SELECT
-			plain_text, plain_text_hash, chunk_count,
-			source_id, source_url, source_type,
-			retrieved_at, extracted_at, archived_at,
-			metadata
-		FROM documents WHERE stable_id = ?
-	`, id).Scan(&plainText, &plainTextHash, &chunkCount, &sourceID, &sourceURL, &sourceType, &retrievedAt, &extractedAt, &archivedAt, &metadata)
-
-	if err == sql.ErrNoRows {
-		return nil, DocumentNotFoundError{StableID: id}
+	dest := []any{&plainText, &plainTextHash, &chunkCount, &sourceID, &sourceURL, &sourceType,
+		&retrievedAt, &extractedAt, &archivedAt, &origin, &publishedAt, &metadata}
+	if stableID != nil {
+		dest = append([]any{stableID}, dest...)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to get document: %w", err)
+	if err := dst.Scan(dest...); err != nil {
+		return nil, err
 	}
 
-	// Parse time values
-	retrievedAtTime, err := parseTime(retrievedAt)
-	if err != nil {
-		retrievedAtTime = time.Time{}
-	}
-	extractedAtTime, err := parseTime(extractedAt)
-	if err != nil {
-		extractedAtTime = time.Time{}
-	}
-	archivedAtTime, err := parseTime(archivedAt)
-	if err != nil {
-		archivedAtTime = time.Time{}
-	}
-
-	// Parse metadata
 	var docMetadata map[string]string
 	if metadata != "" {
 		_ = json.Unmarshal([]byte(metadata), &docMetadata)
 	}
 
 	return &ArchiveDocument{
-		StableID:      id,
 		PlainText:     plainText,
 		PlainTextHash: ContentHash(plainTextHash),
 		ChunkCount:    chunkCount,
@@ -640,13 +676,47 @@ func (s *SQLiteStore) GetDocument(ctx context.Context, id StableDocumentID) (*Ar
 			SourceID:           sourceID,
 			SourceURL:          sourceURL.String,
 			SourceType:         parseSourceType(sourceType),
-			RetrievedAt:        retrievedAtTime,
-			ExtractedAt:        extractedAtTime,
+			RetrievedAt:        mustParseTime(retrievedAt),
+			ExtractedAt:        mustParseTime(extractedAt),
+			Origin:             origin,
+			PublishedAt:        publishedAt,
 			ExtractionMetadata: docMetadata,
 		},
-		ArchivedAt: archivedAtTime,
+		ArchivedAt: mustParseTime(archivedAt),
 		Metadata:   docMetadata,
 	}, nil
+}
+
+// mustParseTime parses a stored timestamp, returning the zero time when the
+// stored value is empty or unparseable.
+//
+// A stored timestamp is not worth failing a read over: the document exists and
+// its text is intact, and losing a retrieval because a date column was empty
+// would be a worse outcome than showing an undated source.
+func mustParseTime(s string) time.Time {
+	t, err := parseTime(s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// GetDocument implements Store.GetDocument.
+func (s *SQLiteStore) GetDocument(ctx context.Context, id StableDocumentID) (*ArchiveDocument, error) {
+	row := s.db.QueryRow(fmt.Sprintf(`
+		SELECT %s
+		FROM documents WHERE stable_id = ?
+	`, documentColumns), id)
+
+	doc, err := scanDocumentRow(row, nil)
+	if err == sql.ErrNoRows {
+		return nil, DocumentNotFoundError{StableID: id}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get document: %w", err)
+	}
+	doc.StableID = id
+	return doc, nil
 }
 
 // DeleteDocument implements Store.DeleteDocument.
@@ -669,22 +739,15 @@ func (s *SQLiteStore) DeleteDocument(ctx context.Context, id StableDocumentID) e
 
 // ListDocuments implements Store.ListDocuments.
 func (s *SQLiteStore) ListDocuments(ctx context.Context, limit int) ([]*ArchiveDocument, error) {
-	query := `
-		SELECT
-			stable_id, plain_text, plain_text_hash, chunk_count,
-			source_id, source_url, source_type,
-			retrieved_at, extracted_at, archived_at,
-			metadata
+	query := fmt.Sprintf(`
+		SELECT stable_id, %s
 		FROM documents
 		ORDER BY archived_at ASC
-	`
+	`, documentColumns)
 
+	args := []any{}
 	if limit > 0 {
-		query = query + " LIMIT ?"
-	}
-
-	var args []any
-	if limit > 0 {
+		query += " LIMIT ?"
 		args = append(args, limit)
 	}
 
@@ -696,51 +759,12 @@ func (s *SQLiteStore) ListDocuments(ctx context.Context, limit int) ([]*ArchiveD
 
 	var docs []*ArchiveDocument
 	for rows.Next() {
-		var (
-			stableID      string
-			plainText     string
-			plainTextHash string
-			chunkCount    int
-			sourceID      string
-			sourceURL     sql.NullString
-			sourceType    string
-			retrievedAt   string
-			extractedAt   string
-			archivedAt    string
-			metadata      string
-		)
-
-		if err := rows.Scan(&stableID, &plainText, &plainTextHash, &chunkCount, &sourceID, &sourceURL, &sourceType, &retrievedAt, &extractedAt, &archivedAt, &metadata); err != nil {
+		var stableID string
+		doc, err := scanDocumentRow(rows, &stableID)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan document: %w", err)
 		}
-
-		// Parse time values
-		retrievedAtTime, _ := parseTime(retrievedAt)
-		extractedAtTime, _ := parseTime(extractedAt)
-		archivedAtTime, _ := parseTime(archivedAt)
-
-		// Parse metadata
-		var docMetadata map[string]string
-		if metadata != "" {
-			_ = json.Unmarshal([]byte(metadata), &docMetadata)
-		}
-
-		doc := &ArchiveDocument{
-			StableID:      StableDocumentID(stableID),
-			PlainText:     plainText,
-			PlainTextHash: ContentHash(plainTextHash),
-			ChunkCount:    chunkCount,
-			SourceProvenance: SourceProvenance{
-				SourceID:           sourceID,
-				SourceURL:          sourceURL.String,
-				SourceType:         parseSourceType(sourceType),
-				RetrievedAt:        retrievedAtTime,
-				ExtractedAt:        extractedAtTime,
-				ExtractionMetadata: docMetadata,
-			},
-			ArchivedAt: archivedAtTime,
-			Metadata:   docMetadata,
-		}
+		doc.StableID = StableDocumentID(stableID)
 		docs = append(docs, doc)
 	}
 
@@ -748,6 +772,63 @@ func (s *SQLiteStore) ListDocuments(ctx context.Context, limit int) ([]*ArchiveD
 		return nil, fmt.Errorf("error iterating documents: %w", err)
 	}
 
+	return docs, nil
+}
+
+// ListImported implements Store.ListImported.
+func (s *SQLiteStore) ListImported(ctx context.Context, filter ImportedFilter) ([]*ArchiveDocument, error) {
+	query := fmt.Sprintf(`
+		SELECT stable_id, %s
+		FROM documents
+		WHERE 1 = 1
+	`, documentColumns)
+	args := []any{}
+
+	if filter.Origin != "" {
+		query += " AND origin = ?"
+		args = append(args, filter.Origin)
+	}
+
+	// A bounded selection never returns undated material. Comparing the stored
+	// text against the bound works because both sides are ISO-8601, which sorts
+	// lexicographically; the empty string sorts before any date, so a lower
+	// bound also excludes the records that carried no date.
+	if !filter.From.IsZero() {
+		query += " AND published_at >= ?"
+		args = append(args, filter.From.UTC().Format(timeFormat))
+	}
+	if !filter.To.IsZero() {
+		query += " AND published_at <= ?"
+		args = append(args, filter.To.UTC().Format(timeFormat))
+	}
+
+	// Newest first, then by URL: the same filter always yields the same
+	// material in the same order, which is what makes a run reproducible.
+	query += " ORDER BY published_at DESC, source_url ASC"
+	if filter.Limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, filter.Limit)
+	}
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list imported documents: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var docs []*ArchiveDocument
+	for rows.Next() {
+		var stableID string
+		doc, err := scanDocumentRow(rows, &stableID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan imported document: %w", err)
+		}
+		doc.StableID = StableDocumentID(stableID)
+		docs = append(docs, doc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating imported documents: %w", err)
+	}
 	return docs, nil
 }
 
