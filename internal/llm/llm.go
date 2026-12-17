@@ -53,6 +53,11 @@ type Request struct {
 
 	// Model is the name of the model to use.
 	// The interpretation is provider-specific.
+	//
+	// This is what the endpoint is actually asked for: the client sends the
+	// request's model, not a model configured on the client. A rotation uses
+	// that to make the endpoint's own model win over whatever the caller
+	// asked for, because an endpoint only serves the model it serves.
 	Model string
 
 	// Temperature controls randomness in generation (0.0 to 1.0+).
@@ -86,6 +91,17 @@ type Error struct {
 
 	// Message is a human-readable description of the error.
 	Message string
+
+	// Status is the HTTP status the provider returned, or 0 when no response
+	// ever arrived (unreachable endpoint, refused connection, client timeout)
+	// or when the failure did not come from the transport at all.
+	//
+	// Code alone cannot separate "the endpoint is down" from "your request is
+	// wrong": both used to be reported as Internal. Callers that decide
+	// whether to try somewhere else — the provider rotation above all — need
+	// that distinction, and it is a property of the failure rather than of the
+	// message. Use Unavailable rather than reading this field directly.
+	Status int
 }
 
 func (e Error) Error() string {

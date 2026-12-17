@@ -43,6 +43,45 @@ llm:
   # Request timeout in seconds (default 120).
   timeout: 120
 
+  # Ordered endpoint rotation (v0.10). The endpoints are tried in order until
+  # one answers; the first is the one you prefer. Set `providers` and the
+  # base_url / model / api_key / timeout above are rejected rather than
+  # silently ignored, so a rotation can never be half-configured.
+  #
+  # A provider is only abandoned for an *availability* failure: no response,
+  # a client timeout, 5xx or 429. A 4xx, a malformed completion or an empty
+  # answer stops the run and names the endpoint, because answering with a
+  # different model's voice would hide the problem instead of reporting it.
+  #
+  # Overridable with LLM_PROVIDERS; the park settings with LLM_PARK_MINUTES
+  # and LLM_PARK_AFTER_FAILURES.
+  #providers:
+  #  # A local endpoint needs no credential at all.
+  #  - name: local
+  #    base_url: http://localhost:11434/v1
+  #    model: llama3.1:70b
+  #    timeout: 120
+  #
+  #  # A remote endpoint, with the credential referenced by environment
+  #  # variable. It is never stored in this file.
+  #  - name: cloud
+  #    base_url: https://api.example.com/v1
+  #    model: gpt-4o-mini
+  #    api_key:
+  #      env: EXAMPLE_API_KEY
+  #
+  #    # Park this endpoint until the next UTC midnight instead of for
+  #    # park_minutes, because a 429 from a daily quota does not recover in
+  #    # half an hour. Leave it out for a burst rate limit, which does.
+  #    quota_429_means_exhausted: true
+
+  # Circuit breaker for the rotation: after this many consecutive
+  # availability failures an endpoint is skipped for park_minutes, then
+  # tried again. Per process, logged, and it expires. One dropped connection
+  # is ordinary, which is why the default is not one.
+  #park_after_failures: 2   # 1-20
+  #park_minutes: 30         # 0 or more
+
 # ---------------------------------------------------------------------------
 # Search: web discovery via a SearXNG instance (research pipeline).
 # ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/finalchecker"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/followup"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
+	llmfactory "github.com/Mundo-Dolphins/local-newsroom/internal/llm/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/orchestrator"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/planner"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/profiles"
@@ -37,10 +38,19 @@ import (
 // is duplicated between front ends.
 
 type runResolved struct {
-	llmBaseURL     string
-	llmModel       string
-	llmAPIKey      string
-	llmTimeout     float64
+	llmBaseURL string
+	llmModel   string
+	llmAPIKey  string
+	llmTimeout float64
+	// llmEndpoints is the resolved rotation (issue #246): the ordered
+	// endpoints tried until one answers. A single-endpoint configuration
+	// produces a one-entry list, which is what every run looked like before
+	// the rotation existed.
+	llmEndpoints []config.LLMEndpoint
+	// llmPark is how long a failing endpoint is skipped, and llmParkAfter how
+	// many consecutive failures it takes to skip it.
+	llmPark        time.Duration
+	llmParkAfter   int
 	searchProvider string
 	// searchProviders is the resolved ordered fallback chain as configured
 	// (v0.10, issue #186); "" means the chain is just searchProvider.
@@ -106,17 +116,61 @@ type runResolved struct {
 	quality                      float64
 }
 
-// newLLMClient builds the shared OpenAI-compatible LLM client from the
-// resolved run settings.
-func (r *runResolved) newLLMClient() *llm.OpenAICompatClient {
-	return llm.NewClient(llm.Config{
-		BaseURL:         r.llmBaseURL,
-		Model:           r.llmModel,
-		APIKey:          r.llmAPIKey,
-		Timeout:         time.Duration(r.llmTimeout * float64(time.Second)),
-		Temperature:     r.temperature,
-		MaxOutputTokens: r.maxTokens,
-	})
+// newLLMClient builds the client the pipeline holds from the resolved run
+// settings.
+//
+// It returns llm.Client rather than a concrete client because the stages only
+// ever hold the interface, and because with more than one endpoint configured
+// what comes back is a rotation, not a single endpoint. The stages must not
+// have to know which it is.
+func (r *runResolved) newLLMClient() llm.Client {
+	client, err := llmfactory.Build(r.llmSettings())
+	if err != nil {
+		// The run stack builds its client from settings that were resolved and
+		// validated before it got here, so a failure here is a configuration
+		// error the operator has to fix rather than something to retry.
+		fmt.Fprintf(os.Stderr, "newsroom: %v\n", err)
+		return nil
+	}
+	return client
+}
+
+// llmSettings maps the resolved run settings onto the LLM factory input.
+//
+// It is the only place the app layer turns configuration into an endpoint
+// selection, so the run stack and `newsroom config show` cannot disagree about
+// which endpoint a run would use.
+func (r *runResolved) llmSettings() llmfactory.Settings {
+	settings := llmfactory.Settings{
+		Park:      r.llmPark,
+		ParkAfter: r.llmParkAfter,
+		Logf:      func(format string, args ...any) { fmt.Fprintf(os.Stderr, format, args...) },
+	}
+	for _, e := range r.llmEndpoints {
+		settings.Providers = append(settings.Providers, llm.Provider{
+			Name:                   e.Name,
+			BaseURL:                e.BaseURL,
+			Model:                  e.Model,
+			APIKey:                 e.APIKey,
+			Timeout:                e.Timeout,
+			Quota429MeansExhausted: e.Quota429MeansExhausted,
+		})
+	}
+
+	// A caller that resolved the single-endpoint settings directly, rather
+	// than through config.LLMRotation, still gets a client. The flat fields are
+	// what the run manifest reports, so silently building nothing from them
+	// would make the run fail on a configuration that reads fine.
+	if len(settings.Providers) == 0 && r.llmBaseURL != "" {
+		settings.Providers = append(settings.Providers, llm.Provider{
+			Name:    llmfactory.ProviderNameFor(r.llmBaseURL),
+			BaseURL: r.llmBaseURL,
+			Model:   r.llmModel,
+			APIKey:  r.llmAPIKey,
+			Timeout: time.Duration(r.llmTimeout * float64(time.Second)),
+		})
+	}
+	return settings
 }
 
 // searchSettings maps the resolved run settings onto the search factory
@@ -191,7 +245,7 @@ func searchConfigHint(s factory.Settings) string {
 
 // serviceInputs carries the resolved inputs for stage service construction.
 type serviceInputs struct {
-	llm            *llm.OpenAICompatClient
+	llm            llm.Client
 	resolved       *runResolved
 	followUp       bool
 	archiveEnabled bool

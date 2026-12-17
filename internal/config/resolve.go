@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
@@ -24,6 +25,9 @@ const (
 	// #nosec G101 -- setting-name constant, not a credential value
 	SettingLLMAPIKey              = "llm.api_key"
 	SettingLLMTimeout             = "llm.timeout"
+	SettingLLMProviders           = "llm.providers"
+	SettingLLMParkMinutes         = "llm.park_minutes"
+	SettingLLMParkAfter           = "llm.park_after_failures"
 	SettingSearchProvider         = "search.provider"
 	SettingSearchProviders        = "search.providers"
 	SettingSearchFallbackTry      = "search.fallback_threshold"
@@ -149,6 +153,22 @@ var urlRe = regexp.MustCompile(`^https?://[^\s]+$`)
 // validateSeconds accepts positive durations up to one day.
 func validateSeconds(raw string) error {
 	return validateFloatRange(0, 86400, "seconds")(raw)
+}
+
+// validateNonNegative accepts a duration or a count that may be zero, meaning
+// "use the default", but never a negative value.
+func validateNonNegative(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return fmt.Errorf("%q is not a number", raw)
+	}
+	if v < 0 {
+		return fmt.Errorf("%q is negative; zero means \"use the default\"", raw)
+	}
+	return nil
 }
 
 // validateFloatRange accepts floats within [min, max].
@@ -349,6 +369,37 @@ var Settings = []Setting{
 		kind:     kindFloat,
 		validate: validateSeconds,
 		file:     func(f File) (string, bool) { return fnum(f.LLM.Timeout) },
+	},
+	{
+		// SettingLLMProviders is the ordered rotation (issue #246). Unset, the
+		// rotation is the single endpoint in llm.base_url and llm.model, which
+		// keeps every configuration written before the list existed working.
+		Name:     SettingLLMProviders,
+		EnvVar:   "LLM_PROVIDERS",
+		kind:     kindString,
+		validate: validateAny,
+		file:     func(f File) (string, bool) { return llmProviderSummaries(f.LLM.Providers) },
+	},
+	{
+		// SettingLLMParkMinutes is how long an endpoint is skipped after
+		// repeated availability failures.
+		Name:     SettingLLMParkMinutes,
+		EnvVar:   "LLM_PARK_MINUTES",
+		Default:  "30",
+		kind:     kindFloat,
+		validate: validateNonNegative,
+		file:     func(f File) (string, bool) { return fnum(f.LLM.ParkMinutes) },
+	},
+	{
+		// SettingLLMParkAfter is how many consecutive availability failures
+		// park an endpoint. One dropped connection is ordinary, so the default
+		// is more than one.
+		Name:     SettingLLMParkAfter,
+		EnvVar:   "LLM_PARK_AFTER_FAILURES",
+		Default:  "2",
+		kind:     kindInt,
+		validate: validateIntRange(1, 20),
+		file:     func(f File) (string, bool) { return inum(f.LLM.ParkAfter) },
 	},
 	{
 		Name:     SettingSearchProvider,
@@ -1227,4 +1278,149 @@ func (c *Config) TextReport(overrides map[string]Override) string {
 		fmt.Fprintf(&b, "    %-*s %-44s (%s)\n", keyWidth, e.Key, display, e.Source)
 	}
 	return b.String()
+}
+
+// ---------------------------------------------------------------------------
+// LLM rotation (issue #246)
+// ---------------------------------------------------------------------------
+
+// LLMEndpoint is one resolved endpoint in the LLM rotation.
+//
+// It is plain data: this package decides where a value came from, and never
+// builds a client. The caller maps it onto whatever the LLM layer needs.
+type LLMEndpoint struct {
+	// Name identifies the endpoint in logs, in the run manifest and in the
+	// parked list.
+	Name string
+	// BaseURL is the OpenAI-compatible endpoint.
+	BaseURL string
+	// Model is the model this endpoint serves.
+	Model string
+	// APIKey is the resolved credential, empty when the endpoint needs none.
+	APIKey string
+	// Timeout bounds a single request to this endpoint.
+	Timeout time.Duration
+	// Quota429MeansExhausted says a 429 means "the daily quota is spent".
+	Quota429MeansExhausted bool
+}
+
+// LLMRotation is the resolved llm section: the ordered endpoints and how long
+// a failing endpoint is skipped.
+type LLMRotation struct {
+	// Endpoints is the ordered rotation. Empty when nothing is configured.
+	Endpoints []LLMEndpoint
+	// Park is how long an endpoint is skipped after repeated failures.
+	Park time.Duration
+	// ParkAfter is how many consecutive availability failures park an endpoint.
+	ParkAfter int
+}
+
+// Configured reports whether there is an endpoint to call.
+func (r LLMRotation) Configured() bool { return len(r.Endpoints) > 0 }
+
+// LLMRotation resolves the llm section, honouring the same precedence as every
+// other setting: CLI flag, then environment, then config file, then default.
+//
+// # Why this lives here rather than in the LLM layer
+//
+// The rotation has two shapes that have to resolve identically: a config file
+// with an ordered `llm.providers` list, and a config file (or environment) with
+// the single `llm.base_url` and `llm.model` that every configuration written
+// before the list existed uses. Deciding between them is a configuration
+// question, and answering it in four different call sites is how the four
+// sites would end up disagreeing about which endpoint a run uses.
+func (c *Config) LLMRotation(overrides map[string]Override) (LLMRotation, error) {
+	rotation := LLMRotation{}
+
+	// The park settings are scalar and resolve like anything else.
+	parkMinutes, _, err := c.GetFloat(SettingLLMParkMinutes, overrides[SettingLLMParkMinutes])
+	if err != nil {
+		return rotation, fmt.Errorf("%s: %w", SettingLLMParkMinutes, err)
+	}
+	rotation.Park = time.Duration(parkMinutes * float64(time.Minute))
+
+	parkAfter, _, err := c.GetInt(SettingLLMParkAfter, overrides[SettingLLMParkAfter])
+	if err != nil {
+		return rotation, fmt.Errorf("%s: %w", SettingLLMParkAfter, err)
+	}
+	rotation.ParkAfter = parkAfter
+
+	// A config-file list wins over the section-level endpoint. Validate rejects
+	// a file that sets both, so reaching here with both means the list.
+	if len(c.File.LLM.Providers) > 0 {
+		defaultTimeout, _, err := c.GetFloat(SettingLLMTimeout, overrides[SettingLLMTimeout])
+		if err != nil {
+			return rotation, fmt.Errorf("%s: %w", SettingLLMTimeout, err)
+		}
+		for _, p := range c.File.LLM.Providers {
+			timeout := defaultTimeout
+			if p.Timeout != nil {
+				timeout = *p.Timeout
+			}
+			apiKey := ""
+			if env, ok := apiKeyEnv(p.APIKey); ok {
+				apiKey, _ = c.Env(env)
+			}
+			rotation.Endpoints = append(rotation.Endpoints, LLMEndpoint{
+				Name:                   p.Name,
+				BaseURL:                p.BaseURL,
+				Model:                  p.Model,
+				APIKey:                 apiKey,
+				Timeout:                time.Duration(timeout * float64(time.Second)),
+				Quota429MeansExhausted: p.Quota429MeansExhausted != nil && *p.Quota429MeansExhausted,
+			})
+		}
+		return rotation, nil
+	}
+
+	baseURL, _, err := c.GetString(SettingLLMBaseURL, overrides[SettingLLMBaseURL])
+	if err != nil {
+		return rotation, fmt.Errorf("%s: %w", SettingLLMBaseURL, err)
+	}
+	model, _, err := c.GetString(SettingLLMModel, overrides[SettingLLMModel])
+	if err != nil {
+		return rotation, fmt.Errorf("%s: %w", SettingLLMModel, err)
+	}
+	apiKey, _, err := c.GetString(SettingLLMAPIKey, overrides[SettingLLMAPIKey])
+	if err != nil {
+		return rotation, fmt.Errorf("%s: %w", SettingLLMAPIKey, err)
+	}
+	timeout, _, err := c.GetFloat(SettingLLMTimeout, overrides[SettingLLMTimeout])
+	if err != nil {
+		return rotation, fmt.Errorf("%s: %w", SettingLLMTimeout, err)
+	}
+
+	if baseURL == "" {
+		return rotation, nil
+	}
+	rotation.Endpoints = []LLMEndpoint{{
+		Name:    llmProviderNameFor(baseURL),
+		BaseURL: baseURL,
+		Model:   model,
+		APIKey:  apiKey,
+		Timeout: time.Duration(timeout * float64(time.Second)),
+	}}
+	return rotation, nil
+}
+
+// llmProviderNameFor names a single endpoint from its base URL, because a
+// single-endpoint configuration has no operator-chosen name and an unnamed
+// provider cannot be recorded in the run manifest.
+func llmProviderNameFor(baseURL string) string {
+	rest := baseURL
+	if i := strings.Index(rest, "://"); i >= 0 {
+		rest = rest[i+3:]
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	// Drop the userinfo: the derived name is logged after every completion and
+	// recorded in the run manifest, and a base URL may carry credentials.
+	if i := strings.LastIndex(rest, "@"); i >= 0 {
+		rest = rest[i+1:]
+	}
+	if rest == "" {
+		return "llm"
+	}
+	return rest
 }

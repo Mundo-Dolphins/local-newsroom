@@ -94,9 +94,14 @@ func TestWriteCommandFormatValidation(t *testing.T) {
 	}
 
 	// Test invalid format
+	// The output path is pinned into the temp dir: `newsroom write` defaults to
+	// artifact.json in the working directory, and the subprocess inherits the
+	// test's, which is the package directory. Without this the test leaves a
+	// file in the source tree.
 	cmd := exec.Command("go", "run", "github.com/Mundo-Dolphins/local-newsroom/cmd/newsroom", "write",
 		"--dossier", verificationPath,
 		"--format", "invalid-format",
+		"--output", filepath.Join(tmpDir, "artifact.json"),
 	)
 	output, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(output), "invalid format") {
@@ -109,6 +114,7 @@ func TestWriteCommandFormatValidation(t *testing.T) {
 		cmd = exec.Command("go", "run", "github.com/Mundo-Dolphins/local-newsroom/cmd/newsroom", "write",
 			"--dossier", verificationPath,
 			"--format", format,
+			"--output", filepath.Join(tmpDir, "artifact.json"),
 		)
 		output, err = cmd.CombinedOutput()
 		// Expected to fail with LLM error, not format error

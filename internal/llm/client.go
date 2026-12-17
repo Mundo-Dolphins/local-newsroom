@@ -21,11 +21,6 @@ type Config struct {
 	Timeout time.Duration
 	// APIKey is an optional API key for authentication
 	APIKey string
-	// Temperature controls randomness in generation (0.0 to 1.0+)
-	Temperature float64
-	// MaxOutputTokens is the maximum number of tokens to generate
-	// Zero means no limit (provider default)
-	MaxOutputTokens int
 }
 
 // OpenAICompatClient is an OpenAI-compatible LLM client.
@@ -96,6 +91,9 @@ func (c *OpenAICompatClient) Complete(ctx context.Context, req Request) (Respons
 		if ctx.Err() != nil {
 			return Response{}, ContextCanceled("request canceled: " + ctx.Err().Error())
 		}
+		// No response arrived at all. The status stays 0 so the rotation can
+		// tell "the endpoint never answered" from "the endpoint answered and
+		// said no".
 		return Response{}, Internal("connection failed: " + err.Error())
 	}
 	defer func() {
@@ -185,8 +183,17 @@ func (c *OpenAICompatClient) buildMaxTokens(maxTokens int) *int {
 }
 
 // handleHTTPError parses the HTTP error response and returns an appropriate error.
+//
+// Every error it builds carries the response status. That is the whole reason
+// this function exists separately from the caller: the status is the only
+// reliable signal for whether trying another provider could help, and it is
+// about to be thrown away with the response.
 func (c *OpenAICompatClient) handleHTTPError(resp *http.Response) error {
-	body, _ := io.ReadAll(resp.Body)
+	// The body is capped, and the copy that reaches the error message is
+	// capped again. A rotation logs every availability failure, so an
+	// endpoint that answers with a megabyte of HTML would otherwise put a
+	// megabyte of HTML into a log line per call.
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 
 	// Try to parse provider-specific error
 	var apiErr struct {
@@ -199,35 +206,42 @@ func (c *OpenAICompatClient) handleHTTPError(resp *http.Response) error {
 		msg := apiErr.Error.Message
 		switch resp.StatusCode {
 		case http.StatusTooManyRequests:
-			return RateLimited(msg)
+			return withStatus(RateLimited(msg), resp.StatusCode)
 		case http.StatusInternalServerError:
-			return Internal("provider error: " + msg)
+			return withStatus(Internal("provider error: "+msg), resp.StatusCode)
 		case http.StatusUnauthorized:
-			return Internal("unauthorized: " + msg)
+			return withStatus(Internal("unauthorized: "+msg), resp.StatusCode)
 		case http.StatusNotFound:
-			return Internal("endpoint not found: " + msg)
+			return withStatus(Internal("endpoint not found: "+msg), resp.StatusCode)
 		default:
-			return Internal(fmt.Sprintf("provider error (%d): %s", resp.StatusCode, msg))
+			return withStatus(Internal(fmt.Sprintf("provider error (%d): %s", resp.StatusCode, msg)), resp.StatusCode)
 		}
 	}
 
 	// Fallback to generic errors based on status code
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
-		return RateLimited("rate limit exceeded")
+		return withStatus(RateLimited("rate limit exceeded"), resp.StatusCode)
 	case http.StatusInternalServerError:
-		return Internal("internal server error")
+		return withStatus(Internal("internal server error"), resp.StatusCode)
 	case http.StatusUnauthorized:
-		return Internal("unauthorized")
+		return withStatus(Internal("unauthorized"), resp.StatusCode)
 	case http.StatusNotFound:
-		return Internal("endpoint not found")
+		return withStatus(Internal("endpoint not found"), resp.StatusCode)
 	default:
 		errMsg := fmt.Sprintf("HTTP %d", resp.StatusCode)
-		if len(body) > 0 {
-			errMsg += ": " + string(body)
+		if snippet := errorBodySnippet(body); snippet != "" {
+			errMsg += ": " + snippet
 		}
-		return Internal(errMsg)
+		return withStatus(Internal(errMsg), resp.StatusCode)
 	}
+}
+
+// withStatus stamps the HTTP status onto an error built by one of the code
+// constructors, which know the message but not the response.
+func withStatus(e Error, status int) Error {
+	e.Status = status
+	return e
 }
 
 // chatCompletionRequest represents the request body for /chat/completions.
@@ -252,4 +266,27 @@ type chatCompletionResponse struct {
 // choice represents a single choice in the response.
 type choice struct {
 	Message message `json:"message"`
+}
+
+// maxErrorBodyBytes caps how much of an error response is read.
+const maxErrorBodyBytes = 8 << 10
+
+// maxErrorMessageLen caps how much of that body reaches the error message.
+const maxErrorMessageLen = 512
+
+// errorBodySnippet returns the leading slice of an error response body, with
+// the read cap marked when there was more.
+//
+// Providers answer failures with whatever they had to hand: a JSON envelope
+// most of the time, an HTML error page from a proxy otherwise. Only the
+// beginning is diagnostic, and the rest is noise that an operator has to
+// scroll past.
+func errorBodySnippet(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	if len(body) <= maxErrorMessageLen {
+		return string(body)
+	}
+	return string(body[:maxErrorMessageLen]) + "... (truncated)"
 }

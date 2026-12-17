@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
+	llmfactory "github.com/Mundo-Dolphins/local-newsroom/internal/llm/factory"
 	"github.com/spf13/cobra"
 )
 
@@ -72,38 +72,57 @@ func flagOverride(cmd *cobra.Command, name string) config.Override {
 // The error messages keep the historical "LLM base URL required" /
 // "LLM model required" prefixes.
 func buildLLMClient(cmd *cobra.Command) (llm.Client, error) {
-	baseURL, _, err := appConfig.GetString(config.SettingLLMBaseURL, flagOverride(cmd, "llm-base-url"))
+	settings, err := resolveLLMSettings(cmd)
 	if err != nil {
 		return nil, err
 	}
-	model, _, err := appConfig.GetString(config.SettingLLMModel, flagOverride(cmd, "llm-model"))
-	if err != nil {
-		return nil, err
-	}
-	apiKey, _, err := appConfig.GetString(config.SettingLLMAPIKey, flagOverride(cmd, "llm-api-key"))
-	if err != nil {
-		return nil, err
-	}
-	timeout, _, err := appConfig.GetFloat(config.SettingLLMTimeout, flagOverride(cmd, "llm-timeout"))
-	if err != nil {
-		return nil, err
+	return llmfactory.Build(settings)
+}
+
+// resolveLLMSettings resolves the model layer through the full precedence
+// chain and describes it in the shape the factory takes.
+//
+// It is separate from buildLLMClient because some commands do not build the
+// client themselves: `newsroom research` hands the resolved endpoint settings
+// to the workflow, which builds the client internally. Resolving in one place
+// and building in another is what keeps the two from disagreeing about what a
+// configured rotation means.
+func resolveLLMSettings(cmd *cobra.Command) (llmfactory.Settings, error) {
+	overrides := map[string]config.Override{
+		config.SettingLLMBaseURL: flagOverride(cmd, "llm-base-url"),
+		config.SettingLLMModel:   flagOverride(cmd, "llm-model"),
+		config.SettingLLMAPIKey:  flagOverride(cmd, "llm-api-key"),
+		config.SettingLLMTimeout: flagOverride(cmd, "llm-timeout"),
 	}
 
-	if baseURL == "" {
-		return nil, errors.New("LLM base URL required: set --llm-base-url, OMLX_BASE_URL, or llm.base_url in the config file")
-	}
-	if model == "" {
-		return nil, errors.New("LLM model required: set --llm-model, OMLX_MODEL, or llm.model in the config file")
+	rotation, err := appConfig.LLMRotation(overrides)
+	if err != nil {
+		return llmfactory.Settings{}, err
 	}
 
-	return llm.NewClient(llm.Config{
-		BaseURL:         baseURL,
-		Model:           model,
-		APIKey:          apiKey,
-		Timeout:         time.Duration(timeout * float64(time.Second)),
-		Temperature:     0.3, // Overridden per-request by individual calls
-		MaxOutputTokens: 50000,
-	}), nil
+	settings := llmfactory.Settings{
+		Park:      rotation.Park,
+		ParkAfter: rotation.ParkAfter,
+		Logf:      func(format string, args ...any) { fmt.Fprintf(os.Stderr, format, args...) },
+	}
+	for _, e := range rotation.Endpoints {
+		settings.Providers = append(settings.Providers, llm.Provider{
+			Name:                   e.Name,
+			BaseURL:                e.BaseURL,
+			Model:                  e.Model,
+			APIKey:                 e.APIKey,
+			Timeout:                e.Timeout,
+			Quota429MeansExhausted: e.Quota429MeansExhausted,
+		})
+	}
+
+	if !settings.Configured() {
+		return settings, errors.New("LLM base URL required: set --llm-base-url, OMLX_BASE_URL, or llm.base_url in the config file")
+	}
+	if settings.Providers[0].Model == "" {
+		return settings, errors.New("LLM model required: set --llm-model, OMLX_MODEL, or llm.model in the config file")
+	}
+	return settings, nil
 }
 
 // log writes a log message if the verbosity level is sufficient.

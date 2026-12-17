@@ -14,6 +14,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/fetcher"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/search/factory"
@@ -79,10 +80,17 @@ type researchFlags struct {
 	llmModel              string
 	llmAPIKey             string
 	llmTimeout            float64
-	fetchTimeout          float64
-	maxSize               int64
-	maxWords              int
-	promptFile            string
+
+	// llmProviders is the ordered endpoint rotation, resolved from the same
+	// chain as the flat values above. It is empty for a configuration that
+	// names a single endpoint, which the workflow then reads as before.
+	llmProviders []llm.Provider
+	llmPark      time.Duration
+	llmParkAfter int
+	fetchTimeout float64
+	maxSize      int64
+	maxWords     int
+	promptFile   string
 
 	// Search credentials resolved from the configuration chain. There are
 	// deliberately no CLI flags for them: secrets come from environment
@@ -359,6 +367,16 @@ func doResearch(cmd *cobra.Command, args []string) error {
 	rFlags.llmModel = llmModel
 	rFlags.llmAPIKey = llmAPIKey
 	rFlags.llmTimeout = llmTimeout
+
+	// The rotation is resolved through the same chain as everything else, so
+	// `newsroom research` honours llm.providers exactly as `newsroom run` does.
+	// A configuration that names one endpoint leaves this empty and the
+	// workflow falls back to the flat values above.
+	if settings, err := resolveLLMSettings(cmd); err == nil && len(settings.Providers) > 1 {
+		rFlags.llmProviders = settings.Providers
+		rFlags.llmPark = settings.Park
+		rFlags.llmParkAfter = settings.ParkAfter
+	}
 	rFlags.searchBaseURL = searchBaseURL
 	rFlags.searchLanguage = searchLanguage
 	rFlags.searchTimeRange = searchTimeRange
@@ -472,6 +490,9 @@ func doResearch(cmd *cobra.Command, args []string) error {
 			LLMModel:         rFlags.llmModel,
 			LLMAPIKey:        rFlags.llmAPIKey,
 			LLMTimeout:       rFlags.llmTimeout,
+			LLMProviders:     rFlags.llmProviders,
+			LLMPark:          rFlags.llmPark,
+			LLMParkAfter:     rFlags.llmParkAfter,
 			AutoDiscover:     false,
 		}
 	} else if urlsProvided {
