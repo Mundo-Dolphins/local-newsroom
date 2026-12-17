@@ -42,6 +42,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/entitymemory"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/factcheck"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/followup"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/planner"
@@ -267,8 +268,14 @@ type Config struct {
 	FollowUp       FollowUpService
 	Write          WriteService
 	Check          CheckService
-	Markdown       MarkdownRenderer
-	Thread         ThreadRenderer
+
+	// FactCheck holds the options of the deterministic fact-check gate that
+	// runs before the final LLM check. Nil disables the gate; a run without
+	// the gate behaves exactly as it did before, which is what keeps a
+	// newsroom that has not configured a post ceiling from suddenly failing.
+	FactCheck *factcheck.Options
+	Markdown  MarkdownRenderer
+	Thread    ThreadRenderer
 
 	// ArchiveTopK bounds the archived documents added to the research stage
 	// (0 or negative uses the archiverev client's own limits).

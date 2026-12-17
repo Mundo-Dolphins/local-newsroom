@@ -42,6 +42,7 @@ const (
 	followUpResultPath = run.ArtifactPathFollowUp
 	artifactPath       = run.ArtifactPathArtifact
 	finalCheckPath     = run.ArtifactPathFinalCheck
+	factCheckPath      = run.ArtifactPathFactCheck
 )
 
 // sourcesIndex is the first persisted artifact of a run: the source URL list
@@ -776,6 +777,19 @@ func (o *Orchestrator) runFinalCheck(ctx context.Context, in *runner.StageInput)
 		o.cfg.Check.SetMemoryContext(nil)
 	}
 
+	// The deterministic fact check runs before the model check, and its
+	// report is on disk before the model is asked anything: the two answers
+	// together are what the run leaves behind, and the cheap one must not be
+	// lost behind an expensive call that can fail.
+	var factWarnings []runner.Warning
+	if o.cfg.FactCheck != nil {
+		w, err := o.factCheckGate(in, artifact)
+		factWarnings = append(factWarnings, w...)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	result, err := o.cfg.Check.Check(ctx, artifact, vres)
 	if err != nil {
 		return nil, fmt.Errorf("final_check: %w", err)
@@ -816,6 +830,7 @@ func (o *Orchestrator) runFinalCheck(ctx context.Context, in *runner.StageInput)
 	if err := in.Manifest.AddArtifact(ref); err != nil {
 		return nil, fmt.Errorf("final_check: recording result: %w", err)
 	}
+	out.Warnings = append(out.Warnings, factWarnings...)
 	return out, nil
 }
 

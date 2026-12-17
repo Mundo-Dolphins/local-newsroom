@@ -15,6 +15,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/discovery"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/extractor/html"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/factcheck"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/fetcher"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/finalchecker"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/followup"
@@ -101,6 +102,9 @@ type runResolved struct {
 	memorySet                    bool
 	memoryDBPath                 string
 	memoryMaxEntities            int
+	factCheckEnabled             bool
+	factCheckMaxPostGraphemes    int
+	factCheckNameExceptions      []string
 	profilesRoot                 string
 	profilesName                 string
 	profilesNameSet              bool
@@ -314,6 +318,11 @@ func buildRunServices(ctx context.Context, cfg orchestrator.Config, in serviceIn
 	if r.memoryDBPath == "" {
 		r.memoryDBPath = "./.newsroom/memory"
 	}
+	// The deterministic fact-check gate (issue #247) reads its options here
+	// rather than in the orchestrator so the run's config snapshot stays the
+	// single place its behaviour is decided.
+	cfg.FactCheck = factCheckOptions(r)
+
 	if r.memoryEnabled {
 		mc := orchestrator.MemoryConfig{
 			Enabled:     r.memoryEnabled,
@@ -354,6 +363,11 @@ func buildRunServices(ctx context.Context, cfg orchestrator.Config, in serviceIn
 	cfg.Verify, err = verifier.New(in.llm, r.llmModel, verifier.VerifierConfig{
 		Temperature:     0,
 		MaxOutputTokens: r.maxTokens,
+		// The deterministic check runs over the claim statements too, and
+		// reports through the verification notes rather than failing: a claim
+		// the sources do not back is one the writer qualifies, and the
+		// enforcing gate is the artifact-level one in the orchestrator.
+		FactCheck: r.factCheckEnabled,
 	})
 	if err != nil {
 		return cfg, fmt.Errorf("verifier: %w", err)
@@ -480,4 +494,21 @@ func maxSourcesOrDefault(n int) int {
 		return orchestrator.DefaultMaxSources
 	}
 	return n
+}
+
+// factCheckOptions converts the resolved settings into the gate's options.
+// A nil result disables the gate.
+func factCheckOptions(r *runResolved) *factcheck.Options {
+	if !r.factCheckEnabled {
+		return nil
+	}
+	if r.factCheckMaxPostGraphemes < 0 {
+		// The config validator already rejects a negative ceiling; this is the
+		// second line of defence for a caller that built the settings by hand.
+		r.factCheckMaxPostGraphemes = 0
+	}
+	return &factcheck.Options{
+		MaxPostGraphemes: r.factCheckMaxPostGraphemes,
+		NameExceptions:   r.factCheckNameExceptions,
+	}
 }

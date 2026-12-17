@@ -58,6 +58,13 @@ const (
 	// artifact references).
 	ArtifactPathFinalCheck = "final_check/result.json"
 
+	// ArtifactPathFactCheck is the deterministic fact-check report: what the
+	// artifact states that the run's own sources do not back, per part of the
+	// artifact. It is written by the final-check stage BEFORE the LLM check is
+	// paid for, so a run that fails the cheap check still leaves the evidence
+	// of what it found on disk.
+	ArtifactPathFactCheck = "final_check/factcheck.json"
+
 	// ArtifactPathArticle is the rendered article (render stage output).
 	ArtifactPathArticle = "output/article.md"
 
