@@ -629,6 +629,17 @@ func resolveRunConfigOverrides(cfg *config.Config, ovs map[string]config.Overrid
 		return nil, err
 	}
 
+	// The deterministic fact-check gate (issue #247). Unlike the memory, it is
+	// on by default: it costs no model call and no network, and its findings
+	// are warnings rather than failures.
+	if r.factCheckEnabled, _, err = resolveBool(config.SettingFactCheckEnabled); err != nil {
+		return nil, err
+	}
+	if r.factCheckMaxPostGraphemes, _, err = resolveInt(config.SettingFactCheckMaxPost); err != nil {
+		return nil, err
+	}
+	r.factCheckNameExceptions = cfg.File.FactCheck.NameExceptions
+
 	if r.profilesRoot, _, err = resolve(config.SettingProfilesRoot); err != nil {
 		return nil, err
 	}

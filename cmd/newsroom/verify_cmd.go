@@ -186,10 +186,20 @@ func doVerify(cmd *cobra.Command, args []string) error {
 		maxTokens = 50000
 	}
 
+	// The deterministic fact-check rule reads the claim statements of the
+	// dossier against its excerpts and reports through verification notes. It
+	// follows the same setting as `newsroom run`, so the two commands cannot
+	// disagree about whether the check is on.
+	factCheckEnabled, _, err := appConfig.Resolve(config.SettingFactCheckEnabled, config.Override{})
+	if err != nil {
+		return err
+	}
+
 	// Build verifier config
 	verifierConfig := verifier.VerifierConfig{
 		Temperature:     temperature,
 		MaxOutputTokens: maxTokens,
+		FactCheck:       factCheckEnabled == "true",
 	}
 
 	// Create verifier

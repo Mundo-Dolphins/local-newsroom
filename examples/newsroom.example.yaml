@@ -263,6 +263,27 @@ profiles:
 #   publication: mundodolphins        # or: NEWSROOM_PUBLICATION
 
 # ---------------------------------------------------------------------------
+# Fact check: the deterministic check over what the article says. It runs
+# before the final model check and costs no model call and no network: every
+# number, quantity, name and quotation of the artifact is matched against the
+# text the run actually read.
+#
+# It reports; it never edits the article. Findings land in
+# final_check/factcheck.json and on the run's warnings. A finding fails the run
+# only when the recipe's blueprint sets `missing_policy: fail`.
+#
+# `name_exceptions` adds capitalised phrases the name check must not treat as
+# people (teams, stadiums, broadcasts). The built-in list always applies.
+# ---------------------------------------------------------------------------
+factcheck:
+  enabled: true               # or: NEWSROOM_FACTCHECK_ENABLED
+  # max_post_graphemes: 300   # or: NEWSROOM_FACTCHECK_MAX_POST_GRAPHEMES
+  # Set only when the destination has a ceiling; unset means the length check
+  # stays out of the way.
+  # name_exceptions:
+  #   - "Miami Dolphins"
+
+# ---------------------------------------------------------------------------
 # Defaults: output preferences for write/final-check unless a flag is given.
 # Leave temperature/max_tokens unset to keep each stage's built-in values
 # (write: 0.3/20000, final-check: 0.1/5000, verify: 0.3/50000).

@@ -23,11 +23,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/contracts"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/factcheck"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/llm"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/researcher"
 )
@@ -76,6 +78,20 @@ type VerifierConfig struct {
 	// the VerificationResult before returning it. If nil, uses
 	// the default validation chain.
 	ValidationChain ValidationChain
+
+	// FactCheck appends the deterministic fact-check rule to the chain, so a
+	// claim whose number, name or quote appears in no source the run read
+	// fails the stage before the writer ever sees it.
+	//
+	// It is OFF by default, and that is a decision rather than an oversight.
+	// A claim the sources do not back is normally one the verifier is about
+	// to mark unsupported or uncertain, and the writer is required to qualify
+	// such a claim rather than drop it: failing the stage would deny the run
+	// the chance to publish an honest "unconfirmed" instead of nothing. The
+	// enforcing gate is the artifact-level check in the orchestrator, which
+	// sees the prose that actually ships. Turn this on for a pipeline that
+	// would rather stop than qualify.
+	FactCheck bool
 }
 
 // New creates a new Verifier with the given LLM client.
@@ -191,8 +207,16 @@ func (v *Verifier) Verify(ctx context.Context, input Input) (*contracts.Verifica
 		return nil, fmt.Errorf("failed to parse or validate verification result: %w", err)
 	}
 
-	// Apply validation chain
-	if err := v.config.ValidationChain.Validate(result); err != nil {
+	// Apply the validation chain. When the fact check is enabled, its rule is
+	// appended per call rather than configured once, because it checks the
+	// claims against the sources of THIS run's dossier, which the verifier
+	// does not know when it is constructed. The clone keeps the configured
+	// chain untouched: appending to it in place would grow it on every call.
+	chain := slices.Clone(v.config.ValidationChain)
+	if v.config.FactCheck {
+		chain.Add(FactCheckRule(factcheck.SourcesFromDossier(input.Dossier)))
+	}
+	if err := chain.Validate(result); err != nil {
 		return nil, fmt.Errorf("verification result validation failed: %w", err)
 	}
 

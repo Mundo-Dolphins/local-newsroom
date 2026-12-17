@@ -21,6 +21,7 @@ v0.9 web UI operator guide (setup, flags, security, troubleshooting): [`docs/web
 v0.10 search providers (selection, fallback, authentication, provenance): [`docs/search-providers.md`](docs/search-providers.md)
 v0.10 search provider evaluation (which services are worth supporting): [`docs/search-provider-evaluation.md`](docs/search-provider-evaluation.md)
 v0.10 LLM provider rotation (ordering, fall-back, parking, provenance): [`docs/llm-providers.md`](docs/llm-providers.md)
+Deterministic fact checking (what is checked, what is deliberately not, and why): [`docs/factcheck.md`](docs/factcheck.md)
 
 ## Configuration
 
@@ -935,6 +936,25 @@ accepted answer.
 
 Selecting a backend, ordering a chain, what a run records, and troubleshooting:
 [`docs/llm-providers.md`](docs/llm-providers.md).
+
+## Fact checking
+
+Before the final check pays for a model, a **deterministic** check runs over
+the artifact: every number, quantity, name and quotation is matched against the
+text the run actually read. It costs no API call and no network.
+
+It exists because a model judging a model agrees far too readily. An article
+saying «trailing by 14 points» passed against a source that only said «2 of 14
+on third downs» — the number was there, the quantity was invented. A number is
+either in the sources or it is not, and that question does not need a model.
+
+The checker **never edits the article**: a checker that rewrites what it audits
+has stopped being evidence and become another author. Findings are recorded in
+`final_check/factcheck.json`, surfaced as run warnings, and fail the run only
+when the recipe's `blueprint.missing_policy` is `fail`.
+
+What is checked, what is deliberately not, and why:
+[`docs/factcheck.md`](docs/factcheck.md).
 
 ## Web UI
 

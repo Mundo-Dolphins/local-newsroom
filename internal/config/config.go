@@ -114,6 +114,9 @@ type File struct {
 	// Memory configures the editorial-memory hint projection consumed by
 	// the planner and researcher (issue #145).
 	Memory MemorySection `yaml:"memory"`
+	// FactCheck configures the deterministic fact-check gate that runs over
+	// the artifact before the final LLM check (issue #247).
+	FactCheck FactCheckSection `yaml:"factcheck"`
 	// Defaults holds global fallbacks for generation parameters shared by
 	// the write, verify, final-check, and research stages.
 	Defaults DefaultsSection `yaml:"defaults"`
@@ -467,6 +470,38 @@ type MemorySection struct {
 	// MaxEntities bounds the number of matched entities rendered into a
 	// stage prompt (1-10; default 10). The budget only narrows.
 	MaxEntities *int `yaml:"max_entities"`
+}
+
+// FactCheckSection configures the deterministic fact-check gate (issue #247).
+//
+// The gate catches what string matching can catch without a model: a number no
+// source contains, a quantity stated under a unit no source states, a person
+// the sources never mention, a quote they do not say, and a post over its
+// ceiling. It never edits the artifact and never calls a model.
+//
+// A finding is reported, not corrected, and the run fails only when the
+// recipe's blueprint policy is "fail". That is deliberate: these checks match
+// prose, and failing every run on a heuristic trains the operator to switch
+// the gate off.
+type FactCheckSection struct {
+	// Enabled turns the gate on. Default: on.
+	//
+	// It is on by default because the gate costs nothing — no model call, no
+	// network — and because a fabrication that reaches the manifest warning
+	// log is still worth seeing. An operator who does not want the extra
+	// artifact and warnings turns it off here.
+	Enabled *bool `yaml:"enabled"`
+
+	// MaxPostGraphemes is the per-post ceiling, counted in user-visible
+	// characters (a flag counts once, however many code points it took).
+	// Unset or zero disables the length check, which is the right default for
+	// a newsroom that has not decided what its posts may be.
+	MaxPostGraphemes *int `yaml:"max_post_graphemes"`
+
+	// NameExceptions are capitalised phrases the name check should skip, on
+	// top of the built-in ones: teams, stadiums, leagues and broadcasts the
+	// built-in list does not know.
+	NameExceptions []string `yaml:"name_exceptions"`
 }
 
 // DefaultsSection holds global fallbacks for generation parameters.

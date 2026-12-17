@@ -87,6 +87,8 @@ const (
 	SettingMemoryEnabled        = "memory.enabled"
 	SettingMemoryDBPath         = "memory.db_path"
 	SettingMemoryMaxEntities    = "memory.max_entities"
+	SettingFactCheckEnabled     = "factcheck.enabled"
+	SettingFactCheckMaxPost     = "factcheck.max_post_graphemes"
 	SettingDefaultsLanguage     = "defaults.language"
 	SettingOutputFormat         = "defaults.output_format"
 	SettingTemperature          = "defaults.temperature"
@@ -208,6 +210,22 @@ func validateIntRange(min, max int) validator {
 // validatePositiveInt accepts integers >= 1.
 func validatePositiveInt(raw string) error {
 	return validateIntRange(1, 1<<30)(raw)
+}
+
+// validateNonNegativeInt accepts zero and up. Zero is a real value for a
+// ceiling: it means "not configured", which is not the same as "no limit".
+func validateNonNegativeInt(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return fmt.Errorf("%q is not an integer", raw)
+	}
+	if v < 0 {
+		return fmt.Errorf("%q is negative; zero means \"no ceiling\"", raw)
+	}
+	return nil
 }
 
 // validateEnum accepts one of the allowed values.
@@ -853,6 +871,25 @@ var Settings = []Setting{
 		kind:     kindInt,
 		validate: validateIntRange(1, 10),
 		file:     func(f File) (string, bool) { return inum(f.Memory.MaxEntities) },
+	},
+	{
+		// Built-in default is "true": the gate is free (no model call, no
+		// network) and its findings are warnings, not failures.
+		Name:     SettingFactCheckEnabled,
+		EnvVar:   "NEWSROOM_FACTCHECK_ENABLED",
+		Default:  "true",
+		kind:     kindBool,
+		validate: validateBool,
+		file:     func(f File) (string, bool) { return bstr(f.FactCheck.Enabled) },
+	},
+	{
+		// Built-in default is intentionally unset (""): no ceiling means no
+		// claim about length, and the length check stays out of the way.
+		Name:     SettingFactCheckMaxPost,
+		EnvVar:   "NEWSROOM_FACTCHECK_MAX_POST_GRAPHEMES",
+		kind:     kindInt,
+		validate: validateNonNegativeInt,
+		file:     func(f File) (string, bool) { return inum(f.FactCheck.MaxPostGraphemes) },
 	},
 	{
 		Name:     SettingDefaultsLanguage,
