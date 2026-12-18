@@ -13,6 +13,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/flow"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/orchestrator"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/recipes"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/sourceimport"
 )
 
@@ -188,7 +189,10 @@ func (c *Chat) answerFlowPress(ctx context.Context, cb *notify.CallbackQuery, ev
 	ev.Outcome = audit.OutcomeAnswered
 	menu, result, err := f.Answer(press, &flowNewsroom{c: c, b: binding, ctx: ctx})
 	if err != nil {
-		return c.answerFlowMistake(ctx, cb, ev, err)
+		if operatorMistake(err) {
+			return c.answerFlowMistake(ctx, cb, ev, err)
+		}
+		return c.answerFlowStuck(ctx, cb, ev, err)
 	}
 
 	switch result {
@@ -201,7 +205,7 @@ func (c *Chat) answerFlowPress(ctx context.Context, cb *notify.CallbackQuery, ev
 	case flow.ResultStarted:
 		return c.answerFlowStarted(ctx, cb, ev, binding, f)
 	default:
-		return c.answerFlowMistake(ctx, cb, ev, errors.New("the press did nothing"))
+		return c.answerFlowStuck(ctx, cb, ev, errors.New("the press did nothing"))
 	}
 }
 
@@ -271,6 +275,56 @@ func (c *Chat) answerFlowMistake(ctx context.Context, cb *notify.CallbackQuery, 
 	}
 	c.log("telegram: press on a keyboard-driven run refused from chat %s: %v", cb.ChatID, err)
 	return thread{c: c, chatID: cb.ChatID, messageID: cb.MessageID, ev: ev}.refuse(ctx, flowMistake(err))
+}
+
+// answerFlowStuck answers a press this newsroom understood and could not act on.
+//
+// # Why this is not the same message as a mistake
+//
+// "That button could not be used" tells an operator their press was wrong. When
+// the press was fine and the *newsroom* could not ask the next question — a
+// recipe that needs a value no keyboard can carry, an archive that will not open
+// — blaming the button sends them to press a different button forever. The
+// conversation is rolled back to the question it was for, so what they are told
+// is that the answer landed and the next question could not be asked.
+func (c *Chat) answerFlowStuck(ctx context.Context, cb *notify.CallbackQuery, ev *audit.Event, err error) error {
+	ev.Outcome = audit.OutcomeRefused
+	ev.Detail = err.Error()
+	message := flowStuck(err)
+	if aerr := c.bot.AnswerCallbackQuery(ctx, cb.QueryID, toast(message)); aerr != nil {
+		return aerr
+	}
+	c.log("telegram: the keyboard-driven run for chat %s could not ask its next question: %v", cb.ChatID, err)
+	return thread{c: c, chatID: cb.ChatID, messageID: cb.MessageID, ev: ev}.refuse(ctx, message)
+}
+
+// operatorMistake reports whether a refusal is the operator's to correct: a
+// prefix that is not ours, an id the registry does not hold, a press from
+// somebody else, or a code no button of the question sends.
+//
+// Everything else a refusal can be is a failure to ask the next question, and
+// the two deserve different messages for the reason answerFlowStuck gives.
+func operatorMistake(err error) bool {
+	switch {
+	case errors.Is(err, flow.ErrNoFlow),
+		errors.Is(err, flow.ErrWrongPrefix),
+		errors.Is(err, flow.ErrBadShape),
+		errors.Is(err, flow.ErrBadID),
+		errors.Is(err, flow.ErrUnknownCode),
+		errors.Is(err, ErrForeignPress),
+		errors.Is(err, ErrUnboundChat):
+		return true
+	default:
+		return false
+	}
+}
+
+// flowStuck is what the operator is told when their answer landed and the next
+// question could not be asked.
+func flowStuck(err error) string {
+	return fmt.Sprintf("⛔ Your answer was understood, but the newsroom could not ask the next question: %s\n\n"+
+		"The keyboard above is still the question it was for: press it again, or Cancel.",
+		escapeHTML(err.Error()))
 }
 
 // flowMistake is what the operator is told for a press that could not be used.
@@ -502,6 +556,9 @@ func (o *flowNewsroom) For(step flow.Step, f *flow.Flow) (flow.Answers, error) {
 	case flow.StepRecipe:
 		return o.recipes(f.Profile)
 	case flow.StepFormat:
+		if err := o.checkRecipe(f); err != nil {
+			return flow.Answers{}, err
+		}
 		return o.formats(f), nil
 	case flow.StepSource:
 		return o.sources(f)
@@ -552,6 +609,41 @@ func (o *flowNewsroom) profiles() (flow.Answers, error) {
 		return flow.Answers{}, fmt.Errorf("no profile this chat may run under can be loaded (%s)", o.b.Profile)
 	}
 	return answers, nil
+}
+
+// checkRecipe refuses a recipe this keyboard cannot fill, at the question that
+// chose it.
+//
+// A keyboard-driven run supplies no input values: it asks which recipe, and
+// everything else comes from the recipe, the format answer and the day answer.
+// A recipe that requires a value of some other kind — a topic typed by hand, a
+// URL pasted in — cannot be started from a keyboard, and finding that out at the
+// confirm question would have the operator answer four questions to be told the
+// one thing that was wrong all along.
+//
+// The refusal names the command that can run it, because "this recipe needs
+// prose" is a fact about the recipe and the operator is entitled to know what to
+// type instead.
+//
+// # Why the material input does not count
+//
+// A recipe input of type material is the one input a keyboard *can* answer: the
+// day and source questions are what fill it (#248). Counting it as a demand for
+// prose would refuse exactly the recipes the corpus path exists for.
+func (o *flowNewsroom) checkRecipe(f *flow.Flow) error {
+	detail, err := o.c.svc.Recipe(f.Recipe, f.Profile)
+	if err != nil {
+		return err
+	}
+	for _, in := range detail.Inputs {
+		if !in.Required || in.Default != "" || in.Type == recipes.InputTypeMaterial {
+			continue
+		}
+		return fmt.Errorf(
+			"recipe %q needs a value for %q, and a keyboard has nowhere to type one: run /recipe %s %s=…",
+			detail.ID, in.Name, detail.ID, in.Name)
+	}
+	return nil
 }
 
 // recipes lists the recipes the chosen profile can run.

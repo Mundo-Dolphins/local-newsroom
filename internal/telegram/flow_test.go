@@ -856,3 +856,103 @@ func TestAFailedRunCarriesNoReviewButtons(t *testing.T) {
 		t.Error("a failed run carried no buttons at all")
 	}
 }
+
+// TestARecipeThatNeedsProseIsRefusedAtTheQuestionThatChoseIt is the rule the
+// end-to-end walk found the hard way.
+//
+// A keyboard supplies no input values, so a recipe that requires one of them
+// cannot be run from a keyboard. Learning that at the confirm question makes the
+// operator answer four questions to be told the one thing that was wrong all
+// along; the refusal belongs where the choice was made, and it has to name the
+// command that can run the recipe.
+func TestARecipeThatNeedsProseIsRefusedAtTheQuestionThatChoseIt(t *testing.T) {
+	svc := flowService()
+	svc.recipeDetail = app.RecipeDetail{ID: "standard", Inputs: []app.RecipeInputOption{
+		{Name: "topic", Type: "string", Required: true},
+	}}
+	chat := newFlowChat(t, svc, &fakeBot{}, nil, nil)
+	id := flowIDOf(t, start(t, chat)[0].Token)
+
+	// Profile, then the recipe: the recipe is answered, and the question after it
+	// is the one that cannot be asked.
+	if err := pressFlow(t, chat, "nr:"+id+":o0"); err != nil {
+		t.Fatalf("press: %v", err)
+	}
+	if err := pressFlow(t, chat, "nr:"+id+":o0"); err != nil {
+		t.Fatalf("press the recipe: %v", err)
+	}
+	got := botOf(chat).lastText(t)
+	if !strings.Contains(got, "could not ask the next question") {
+		t.Errorf("a recipe that needs prose was answered with %q", got)
+	}
+	if !strings.Contains(got, "/recipe standard topic=") {
+		t.Errorf("the refusal does not name the command that can run the recipe: %q", got)
+	}
+	if strings.Contains(got, UnknownButton) {
+		t.Error("a press the newsroom understood was blamed on the operator")
+	}
+
+	// The conversation is rolled back rather than parked on the format step, so
+	// Cancel is still a button this question answers.
+	if err := pressFlow(t, chat, "nr:"+id+":x"); err != nil {
+		t.Fatalf("cancel after the refusal: %v", err)
+	}
+	if got := askedNow(t, chat).text; !strings.Contains(got, "Nothing was started") {
+		t.Errorf("the refusal left the operator with %q rather than a way out", got)
+	}
+	if _, open := chat.flows.Get(id); open {
+		t.Error("a cancelled conversation is still in the registry")
+	}
+}
+
+// TestAMaterialInputIsTheOneAKeyboardCanAnswer keeps the corpus recipes reachable.
+//
+// Counting a material input as a demand for prose would refuse exactly the
+// recipes the imported-corpus path exists for: the day and source questions are
+// what fill it.
+func TestAMaterialInputIsTheOneAKeyboardCanAnswer(t *testing.T) {
+	for name, detail := range map[string]app.RecipeDetail{
+		"a required material input": {ID: "digest", Inputs: []app.RecipeInputOption{
+			{Name: "material", Type: "material", Required: true},
+		}},
+		"a required input with a default": {ID: "digest", Inputs: []app.RecipeInputOption{
+			{Name: "origin", Type: "string", Required: true, Default: "phins-news-bot"},
+		}},
+		"a recipe with no inputs at all": {ID: "standard"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := flowService()
+			svc.recipeDetail = detail
+			chat := newFlowChat(t, svc, &fakeBot{}, nil, nil)
+			id := flowIDOf(t, start(t, chat)[0].Token)
+			for i := 0; i < 2; i++ {
+				if err := pressFlow(t, chat, "nr:"+id+":o0"); err != nil {
+					t.Fatalf("press %d: %v", i, err)
+				}
+			}
+			got := askedNow(t, chat).text
+			if !strings.Contains(got, escapeHTML(flow.StepFormat.Question())) {
+				t.Errorf("%s stopped the conversation at %q", name, got)
+			}
+		})
+	}
+}
+
+// TestARecipeThatCannotBeReadStopsTheConversationOnce keeps a broken recipe
+// directory from being blamed on the operator's press.
+func TestARecipeThatCannotBeReadStopsTheConversationOnce(t *testing.T) {
+	svc := flowService()
+	svc.recipeDetailEr = errors.New("the recipes root moved")
+	chat := newFlowChat(t, svc, &fakeBot{}, nil, nil)
+	id := flowIDOf(t, start(t, chat)[0].Token)
+
+	if err := pressFlow(t, chat, "nr:"+id+":o0"); err != nil {
+		t.Fatalf("press: %v", err)
+	}
+	if err := pressFlow(t, chat, "nr:"+id+":o0"); err != nil {
+		t.Fatalf("press the recipe: %v", err)
+	}
+	if got := botOf(chat).lastText(t); !strings.Contains(got, "the recipes root moved") {
+		t.Errorf("an unreadable recipe was answered with %q", got)
+	}
+}

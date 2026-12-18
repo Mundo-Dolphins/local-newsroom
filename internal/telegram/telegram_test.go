@@ -198,7 +198,11 @@ type fakeService struct {
 
 	recipes  []app.RecipeOption
 	recipeEr error
-	valid    app.RecipeValidation
+	// recipeDetail is what Recipe answers: the input schema the keyboard has to
+	// check before it promises a run it cannot ask for (#254).
+	recipeDetail   app.RecipeDetail
+	recipeDetailEr error
+	valid          app.RecipeValidation
 
 	started   []app.NewRunIntent
 	startID   string
@@ -256,7 +260,10 @@ func (f *fakeService) Recipes(string) ([]app.RecipeOption, error) {
 }
 
 func (f *fakeService) Recipe(string, string) (app.RecipeDetail, error) {
-	return app.RecipeDetail{}, nil
+	if f.recipeDetailEr != nil {
+		return app.RecipeDetail{}, f.recipeDetailEr
+	}
+	return f.recipeDetail, nil
 }
 
 func (f *fakeService) ValidateRecipeInputs(string, string, map[string]string) (app.RecipeValidation, error) {
