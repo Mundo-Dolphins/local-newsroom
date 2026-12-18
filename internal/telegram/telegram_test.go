@@ -97,6 +97,41 @@ func (f *fakeBot) editCount() int {
 	return len(f.edits)
 }
 
+// lastEdit is the message the surface replaced last, read through the fake.
+func (f *fakeBot) lastEdit(t *testing.T) notify.Edit {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.edits) == 0 {
+		t.Fatal("the surface replaced no message")
+	}
+	return f.edits[len(f.edits)-1]
+}
+
+// lastMenus is every question the surface asked with buttons, in order.
+func (f *fakeBot) lastMenus(t *testing.T) []sentMenu {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.menus) == 0 {
+		t.Fatal("the surface asked no question with buttons")
+	}
+	out := make([]sentMenu, len(f.menus))
+	copy(out, f.menus)
+	return out
+}
+
+// lastText is the last thing the surface said, with or without buttons.
+func (f *fakeBot) lastText(t *testing.T) string {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sent) == 0 {
+		t.Fatal("the surface answered nothing")
+	}
+	return f.sent[len(f.sent)-1].text
+}
+
 func (f *fakeBot) EditMessage(_ context.Context, e notify.Edit) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -166,6 +201,8 @@ type fakeService struct {
 	detailEr  error
 	retried   []string
 	retryEr   error
+	resumed   []string
+	resumeEr  error
 	verdicts  map[string]app.ReviewVerdict
 	verdictEr error
 	artifacts map[string]app.RunArtifact
@@ -289,6 +326,16 @@ func (f *fakeService) RunArtifact(id, kind string) (app.RunArtifact, error) {
 		return app.RunArtifact{}, errors.New("no such artifact")
 	}
 	return a, nil
+}
+
+func (f *fakeService) ResumeRun(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.resumeEr != nil {
+		return f.resumeEr
+	}
+	f.resumed = append(f.resumed, id)
+	return nil
 }
 
 func (f *fakeService) ApprovePublication(_ context.Context, runID, note string) error {

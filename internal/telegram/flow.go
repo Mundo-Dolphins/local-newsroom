@@ -55,6 +55,10 @@ const UnknownButton = "That button is not one this newsroom wrote, so nothing wa
 const ExpiredButton = "That question is no longer open: the conversation timed out and its buttons were " +
 	"taken away. Send /start to ask again."
 
+// ErrForeignPress is the refusal for a press from a person who did not open the
+// conversation it answers.
+var ErrForeignPress = errors.New("the press is from another person")
+
 // WrongPersonButton is what a press from somebody else earns.
 //
 // A group where two people can both see the keyboard is the case this exists
@@ -171,7 +175,7 @@ func (c *Chat) answerFlowPress(ctx context.Context, cb *notify.CallbackQuery, ev
 	// the recorded user and not on the binding, because a chat bound to one
 	// profile can be shared by people the table has no row for.
 	if f.UserID != "" && f.UserID != cb.UserID {
-		return c.answerFlowMistake(ctx, cb, ev, errors.New("the press is from another person"))
+		return c.answerFlowMistake(ctx, cb, ev, ErrForeignPress)
 	}
 	binding, ok := c.table.Resolve(cb.ChatID, cb.UserID)
 	if !ok {
@@ -279,6 +283,8 @@ func flowMistake(err error) string {
 	switch {
 	case errors.Is(err, flow.ErrNoFlow):
 		return ExpiredButton
+	case errors.Is(err, ErrForeignPress):
+		return WrongPersonButton
 	case errors.Is(err, flow.ErrWrongPrefix), errors.Is(err, flow.ErrBadShape):
 		return UnknownButton
 	case errors.Is(err, flow.ErrUnknownCode):
@@ -363,9 +369,6 @@ func renderMenu(id string, m flow.Menu) (string, []notify.Button) {
 // from the first render, so "cancel" is a press rather than a command somebody
 // has to type while the run is still going.
 func (c *Chat) followRun(ctx context.Context, t thread, id string, detail app.RunDetail, messageID int) error {
-	if terminalStatus(detail.Status) {
-		return t.reply(ctx, Progress(detail))
-	}
 	line, buttons := c.runMessage(detail)
 	if messageID == 0 {
 		sent, err := c.bot.SendMenu(ctx, t.chatID, line, buttons, t.messageID)
@@ -382,7 +385,10 @@ func (c *Chat) followRun(ctx context.Context, t thread, id string, detail app.Ru
 	done := c.svc.Done()
 	ticker := time.NewTicker(c.followEvery)
 	defer ticker.Stop()
-	last := line
+	// The first read always edits: the message on screen is the confirm
+	// question, and leaving it there would leave a "Yes, start it" button under a
+	// run that has already started.
+	last := ""
 	for {
 		ended := false
 		select {
@@ -413,6 +419,9 @@ func (c *Chat) followRun(ctx context.Context, t thread, id string, detail app.Ru
 				return err
 			}
 		}
+		// A run that finished before the conversation confirmed it is still
+		// followed once, so the message the operator is left with carries the
+		// review buttons: a finished run is the one they most need to decide on.
 		if ended || terminalStatus(d.Status) {
 			return nil
 		}
@@ -431,16 +440,30 @@ func (c *Chat) runMessage(d app.RunDetail) (string, []notify.Button) {
 // the buttons come from there rather than being minted here. The facts are the
 // two the button set is a function of: the run's id and how it ended.
 func (c *Chat) runButtons(d app.RunDetail) []notify.Button {
-	return c.bot.Buttons(notify.RunFacts{RunID: d.ID, Status: d.Status})
+	buttons := c.bot.Buttons(notify.RunFacts{RunID: d.ID, Status: d.Status})
+	if d.Status != notify.StatusSucceeded {
+		// The review buttons are for a run that finished its work. A failed run
+		// gets the retry buttons the notification path signs, and an unfinished
+		// one gets cancel: a decision about a run that has nothing to decide is a
+		// button that refuses.
+		return buttons
+	}
+	return append(buttons, c.threadReviewButtons(d.ID)...)
 }
 
-// parseInt reads a message id off the Bot API's answer.
-func parseInt(raw string) (int, error) {
-	var id int
-	if _, err := fmt.Sscanf(raw, "%d", &id); err != nil {
-		return 0, err
+// threadReviewButtons are the review buttons of a finished run.
+//
+// The paging buttons depend on how many pages the thread has, which is only
+// known by reading it, and a run that produced no thread is not an error: the
+// decisions and the two reads still apply, and the newsroom refuses the source
+// button on a run that has no source selection.
+func (c *Chat) threadReviewButtons(id string) []notify.Button {
+	thread, err := c.svc.RunArtifact(id, "thread")
+	if err != nil {
+		return reviewButtons(id, 0, 0)
 	}
-	return id, nil
+	_, _, pages := pageWindow(string(thread.Data), 1)
+	return reviewButtons(id, pages, 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +605,7 @@ func (o *flowNewsroom) sources(_ *flow.Flow) (flow.Answers, error) {
 // run that finds nothing and says so an hour later. Today is always offered: it
 // is the day an operator means when they do not think about the day.
 func (o *flowNewsroom) days(f *flow.Flow) (flow.Answers, error) {
-	answers := flow.Answers{Options: []flow.Option{{Label: "Today", Value: ""}}}
+	answers := flow.Answers{}
 	if f.Source != flow.SourceCorpus || o.c.material == nil {
 		// A live run reads no day, so the question has nothing to ask. Skipping
 		// is how the machine learns that: an empty menu would be a refusal.
@@ -593,16 +616,27 @@ func (o *flowNewsroom) days(f *flow.Flow) (flow.Answers, error) {
 	if err != nil {
 		return flow.Answers{}, err
 	}
+	today := time.Now().UTC().Format("2006-01-02")
+	hasToday := false
 	for _, d := range listed {
 		day := d.Date.UTC().Format("2006-01-02")
 		label := fmt.Sprintf("%s (%d)", day, d.Count)
-		if day == time.Now().UTC().Format("2006-01-02") {
+		if day == today {
+			// Today is the day an operator means when they do not think about the
+			// day, so it is named that rather than by its date.
 			label = "Today (" + fmt.Sprint(d.Count) + ")"
+			hasToday = true
 		}
 		answers.Options = append(answers.Options, flow.Option{Label: label, Value: day})
 	}
 	if len(listed) == 0 {
 		return flow.Answers{}, errors.New("the imported archive holds no dated material yet; run newsroom import first")
+	}
+	if !hasToday {
+		// An archive with nothing from today still has a today to ask about: the
+		// run reads no material for it and says so, which is a better answer than
+		// a menu that cannot express "now".
+		answers.Options = append([]flow.Option{{Label: "Today", Value: ""}}, answers.Options...)
 	}
 	answers.Note = fmt.Sprintf("%d day(s) with imported material, newest first.", len(listed))
 	return answers, nil

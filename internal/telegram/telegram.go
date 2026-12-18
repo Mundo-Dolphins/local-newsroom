@@ -37,6 +37,9 @@ type Service interface {
 	RunDetail(ctx context.Context, id string) (app.RunDetail, error)
 	// RetryStage re-runs one stage and continues the run.
 	RetryStage(ctx context.Context, id, stage string) error
+	// ResumeRun sends an interrupted or failed run round again, under the
+	// approvals it already holds.
+	ResumeRun(ctx context.Context, id string) error
 	// Cancel stops the run in flight.
 	Cancel()
 	// InFlight reports the run currently executing ("" when none).
