@@ -25,9 +25,10 @@ func TestOutcome_KnowsExactlyTheFourItLists(t *testing.T) {
 			t.Errorf("%q is listed but not valid", o)
 		}
 	}
-	if !(OutcomeStarted.Valid() && OutcomeAnswered.Valid() &&
-		OutcomeRefused.Valid() && OutcomeUnhandled.Valid()) {
-		t.Error("one of the four outcomes does not report itself valid")
+	for _, o := range []Outcome{OutcomeStarted, OutcomeAnswered, OutcomeRefused, OutcomeUnhandled} {
+		if !o.Valid() {
+			t.Errorf("%q does not report itself valid", o)
+		}
 	}
 	if Outcome("something else").Valid() {
 		t.Error("an outcome this package never wrote reports itself valid")
