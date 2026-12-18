@@ -515,18 +515,21 @@ func TestRecord_SurvivesTwoGoroutinesAskingAtOnce(t *testing.T) {
 }
 
 func TestRecord_NeverWritesTheBotToken(t *testing.T) {
-	// The store the recorder is built over carries the configured secret values
-	// as exact sanitizer values. That is the layer that catches a token no
-	// pattern recognises: "use SEKRET-TOKEN-VALUE please" has no key=value shape
-	// for run.RedactSecrets to see, so only the exact value can find it.
-	store, err := workspace.NewStoreWithSanitizer(t.TempDir(), run.NewSanitizer("SEKRET-TOKEN-VALUE"))
+	// A configured secret value is handed to the recorder rather than to the
+	// store, because the store's pass would replace it wherever it appeared —
+	// including the chat id, which is a routing key and not a credential. The
+	// recorder replaces it in what a person typed, which is the layer that
+	// catches a token no pattern recognises: "use SEKRET-TOKEN-VALUE please" has
+	// no key=value shape for run.RedactSecrets to see.
+	store, err := workspace.NewStore(t.TempDir())
 	if err != nil {
-		t.Fatalf("NewStoreWithSanitizer: %v", err)
+		t.Fatalf("NewStore: %v", err)
 	}
 	rec, err := NewRecorder(store, SourceChat, nil, Policy{})
 	if err != nil {
 		t.Fatalf("NewRecorder: %v", err)
 	}
+	rec.WithSecrets("SEKRET-TOKEN-VALUE")
 	if err := rec.Record(context.Background(), Event{
 		Time: time.Now(), Source: SourceChat, Kind: KindMessage,
 		Payload: "use SEKRET-TOKEN-VALUE please", ChatID: "42", Outcome: OutcomeAnswered,
@@ -542,6 +545,115 @@ func TestRecord_NeverWritesTheBotToken(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "use ") {
 		t.Errorf("the record lost the question with the token: %s", data)
+	}
+}
+
+func TestRecord_KeepsTheChatItIsAbout(t *testing.T) {
+	// The chat id of a surface whose own chat is the configured notify.chat_id is
+	// a configured secret value by the config's own marking. The record is a list
+	// of who asked, so that id has to survive: a record that redacted the person
+	// asking would answer nobody's question but its own.
+	store, err := workspace.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	rec, err := NewRecorder(store, SourceChat, nil, Policy{})
+	if err != nil {
+		t.Fatalf("NewRecorder: %v", err)
+	}
+	rec.WithSecrets("191239431", "sk-live-abcdef")
+	if err := rec.Record(context.Background(), Event{
+		Time: time.Now(), Source: SourceChat, Kind: KindMessage,
+		Payload: "/new dolphins", ChatID: "191239431", UserID: "191239431",
+		Outcome: OutcomeStarted, Detail: "run started",
+	}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	set, err := rec.Read(context.Background(), Query{})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(set.Events) != 1 {
+		t.Fatalf("the record holds %d event(s), want 1", len(set.Events))
+	}
+	got := set.Events[0]
+	if got.ChatID != "191239431" || got.UserID != "191239431" {
+		t.Errorf("the record redacted who asked: chat %q user %q", got.ChatID, got.UserID)
+	}
+	if got.Payload != "/new dolphins" {
+		t.Errorf("payload = %q, want the question as typed", got.Payload)
+	}
+}
+
+func TestRecord_RedactsAConfiguredValueInTheDetailToo(t *testing.T) {
+	// A refusal quotes the error that caused it, and an error can carry a value
+	// from a URL or a header. The detail is as good as typed by a person, so it
+	// gets the same pass as the question.
+	store, err := workspace.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	rec, err := NewRecorder(store, SourceChat, nil, Policy{})
+	if err != nil {
+		t.Fatalf("NewRecorder: %v", err)
+	}
+	rec.WithSecrets("SEKRET-TOKEN-VALUE")
+	if err := rec.Record(context.Background(), Event{
+		Time: time.Now(), Source: SourceChat, Kind: KindMessage,
+		Payload: "/status", ChatID: "42", Outcome: OutcomeRefused,
+		Detail: "the run could not be read: SEKRET-TOKEN-VALUE",
+	}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	set, err := rec.Read(context.Background(), Query{})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(set.Events) != 1 {
+		t.Fatalf("the record holds %d event(s), want 1", len(set.Events))
+	}
+	if strings.Contains(set.Events[0].Detail, "SEKRET-TOKEN-VALUE") {
+		t.Errorf("a configured secret reached the detail: %q", set.Events[0].Detail)
+	}
+	if set.Events[0].Redacted != 1 {
+		t.Errorf("redacted = %d, want the one replacement the detail held", set.Events[0].Redacted)
+	}
+}
+
+func TestRecorder_Sanitizer_AnswersWithThePolicyItRedactsWith(t *testing.T) {
+	// A reader prints what the record holds, so it needs the policy the writer
+	// used rather than a rule of its own. A recorder that was never given values
+	// still answers with a redactor: the pattern detectors, which is what the
+	// writer falls back to as well.
+	store, err := workspace.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	rec, err := NewRecorder(store, SourceChat, nil, Policy{})
+	if err != nil {
+		t.Fatalf("NewRecorder: %v", err)
+	}
+	plain, n := rec.Sanitizer().Sanitize("hola token=abcd1234Efggh5678")
+	if n != 1 || strings.Contains(plain, "abcd1234Efggh5678") {
+		t.Errorf("a recorder with no values redacted %q (%d replacement(s)), want the shape caught", plain, n)
+	}
+	// A value nobody named is not a credential by shape, so a recorder that was
+	// never told it leaves it alone: this is exactly the case WithSecrets is for.
+	untouched, n := rec.Sanitizer().Sanitize("use SEKRET-TOKEN-VALUE please")
+	if n != 0 || untouched != "use SEKRET-TOKEN-VALUE please" {
+		t.Errorf("Sanitize = %q (%d replacement(s)), want it untouched", untouched, n)
+	}
+
+	rec.WithSecrets("SEKRET-TOKEN-VALUE")
+	out, n := rec.Sanitizer().Sanitize("use SEKRET-TOKEN-VALUE please")
+	if n != 1 {
+		t.Errorf("Sanitizer replaced %d thing(s), want the one value", n)
+	}
+	if strings.Contains(out, "SEKRET-TOKEN-VALUE") {
+		t.Errorf("a configured value survived the policy the recorder redacts with: %q", out)
+	}
+	if !strings.Contains(out, "use ") {
+		t.Errorf("the policy took more than the value: %q", out)
 	}
 }
 

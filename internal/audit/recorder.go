@@ -76,6 +76,8 @@ type Recorder struct {
 	retainDays int
 	maxRecords int
 
+	sanitizer *run.Sanitizer
+
 	mu sync.Mutex
 }
 
@@ -83,9 +85,13 @@ type Recorder struct {
 // and to logf.
 //
 // logf may be nil, which turns the log line off and keeps the durable record.
-// The store must be one built with the configured secret values as exact
-// sanitizer values (workspace.NewStoreWithSanitizer), because the bot token is
-// a configured secret and a pattern-only redactor might not recognise it.
+//
+// The store must be a plain workspace.NewStore, not one built with the
+// configured secret values: the record is a list of who asked, and a chat id is
+// a routing key rather than a credential, so a store that replaced every
+// configured secret value wherever it appeared would redact the one field the
+// record exists to keep. The values that do matter are redacted here, in the
+// two fields that carry what a person typed — see WithSecrets.
 func NewRecorder(store *workspace.Store, source string, logf func(string, ...any), policy Policy) (*Recorder, error) {
 	if store == nil {
 		return nil, errors.New("audit: a recorder needs the workspace store")
@@ -114,6 +120,17 @@ func (r *Recorder) RetainDays() int { return r.retainDays }
 // MaxRecords reports how many records this recorder keeps.
 func (r *Recorder) MaxRecords() int { return r.maxRecords }
 
+// WithSecrets sets the given values to be redacted verbatim, wherever they
+// appear in a payload or a detail.
+//
+// A configured secret value is the one thing a pattern redactor cannot always
+// recognise: a bot token typed into a chat as a bare string has no assignment,
+// no header and no URL to be recognised by. The operator's own values are known,
+// so they are replaced by name.
+func (r *Recorder) WithSecrets(values ...string) {
+	r.sanitizer = run.NewSanitizer(values...)
+}
+
 // Redact returns s with anything that looks like a credential replaced, and the
 // number of replacements.
 //
@@ -121,6 +138,29 @@ func (r *Recorder) MaxRecords() int { return r.maxRecords }
 // other than through a record needs the same policy the record uses. Two redaction
 // rules for one newsroom is how a secret reaches a log.
 func Redact(s string) (string, int) { return run.RedactSecretsCounted(s) }
+
+// Sanitizer returns the policy this recorder redacts a record with.
+//
+// A reader needs the same policy the writer used: a record on disk is a file an
+// operator can also edit, and printing one is the last place a credential could
+// reach a terminal. A recorder that was never given values answers with the
+// pattern-only redactor rather than with nil, so a caller never has to choose.
+func (r *Recorder) Sanitizer() *run.Sanitizer {
+	if r.sanitizer == nil {
+		return run.NewSanitizer()
+	}
+	return r.sanitizer
+}
+
+// redact returns s with the configured secret values and anything credential
+// shaped replaced. A record redacts the question; it does not redact the person
+// asking it, whose chat and user ids are routing keys and not credentials.
+func (r *Recorder) redact(s string) (string, int) {
+	if r.sanitizer == nil {
+		return Redact(s)
+	}
+	return r.sanitizer.Sanitize(s)
+}
 
 // Record writes one event to both sinks.
 //
@@ -131,10 +171,11 @@ func Redact(s string) (string, int) { return run.RedactSecretsCounted(s) }
 // the caller decides what to do about it, because a conversation that cannot be
 // recorded must still be answered.
 func (r *Recorder) Record(_ context.Context, e Event) error {
-	payload, n := Redact(e.Payload)
+	payload, n := r.redact(e.Payload)
+	detail, detailN := r.redact(strings.TrimSpace(e.Detail))
 	e.Payload = clamp(payload, MaxPayloadRunes)
-	e.Redacted = n
-	e.Detail = clamp(strings.TrimSpace(e.Detail), MaxDetailRunes)
+	e.Redacted = n + detailN
+	e.Detail = clamp(detail, MaxDetailRunes)
 	e.Time = e.Time.UTC()
 
 	r.log(e)

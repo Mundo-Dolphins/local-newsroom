@@ -14,6 +14,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/telegram"
 	telegramfactory "github.com/Mundo-Dolphins/local-newsroom/internal/telegram/factory"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
 // telegramCmd is the "newsroom telegram" command: the chat surface (issue #251).
@@ -143,19 +144,26 @@ func doTelegram(cmd *cobra.Command, _ []string) error {
 	// newsroom serve uses.
 	session := &tuiApp{App: a}
 
-	// The record of what this surface is asked (issue #253). It is built from the
-	// app's own store, which is the one that already carries the configured
-	// secret values as exact sanitizer values: the bot token is a configured
-	// secret, and a record that could hold one would be the newest place to
-	// leak it.
+	// The record of what this surface is asked (issue #253). It gets a store of
+	// its own rather than the app's, because the app's store carries the
+	// configured secret values as exact sanitizer values and the record is a list
+	// of who asked: a chat id is a routing key, and a store that replaced every
+	// configured value wherever it appeared would redact the one field the record
+	// exists to keep. The values that do matter are handed to the recorder, which
+	// replaces them in the two fields that carry what a person typed.
 	logf := func(format string, args ...any) { telegramLogf(cmd, format, args...) }
-	recorder, err := audit.NewRecorder(a.Store(), audit.SourceChat, logf, audit.Policy{
+	recordStore, err := workspace.NewStore(tgFlags.root)
+	if err != nil {
+		return err
+	}
+	recorder, err := audit.NewRecorder(recordStore, audit.SourceChat, logf, audit.Policy{
 		RetainDays: settings.AuditRetainDays,
 		MaxRecords: settings.AuditMaxRecords,
 	})
 	if err != nil {
 		return err
 	}
+	recorder.WithSecrets(appConfig.SecretValues(nil)...)
 
 	chat, err := telegram.NewChat(telegram.Config{
 		Table:     table,

@@ -11,7 +11,6 @@ import (
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
-	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
@@ -115,8 +114,15 @@ func doTelegramHistory(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	for _, e := range set.Events {
+		// Redacted again on the way out. The newsroom redacted the question where
+		// it was written, and a record this newsroom did not write — a file an
+		// operator edited by hand, or one an older build left behind — is not a
+		// record this newsroom can vouch for. The routing keys are printed as
+		// they are: they name who asked, and they are not credentials.
+		question, _ := rec.Sanitizer().Sanitize(asked(e))
+		whatHappened, _ := rec.Sanitizer().Sanitize(happened(e))
 		_, _ = fmt.Fprintf(out, "%s  chat %s  user %s  %s  %s\n",
-			e.Time.Format(time.RFC3339), e.ChatID, orDash(e.UserID), asked(e), happened(e))
+			e.Time.Format(time.RFC3339), e.ChatID, orDash(e.UserID), question, whatHappened)
 	}
 	_, _ = fmt.Fprintf(out, "newsroom telegram history: %d record(s) in the last %d day(s)", len(set.Events), historyFlags.days)
 	if set.Dropped > 0 {
@@ -131,17 +137,17 @@ func doTelegramHistory(cmd *cobra.Command, _ []string) error {
 
 // historyRecorder opens the workspace and builds the reader.
 //
-// The store is built with the configured secret values as exact sanitizer
-// values, exactly as every other read command builds it: the record on disk was
-// written through a store that refused a payload still holding a secret, and a
-// reader that did not apply the same policy would be the one place a credential
-// could be printed.
+// The store is a plain one, exactly as the writer's is: the record is a list of
+// who asked, and a chat id is a routing key rather than a credential, so a store
+// that replaced every configured secret value wherever it appeared would redact
+// the field the record exists to keep. What the record carries that a person
+// typed is redacted by the recorder and again where it is printed.
 func historyRecorder(cmd *cobra.Command) (*audit.Recorder, error) {
 	root, err := filepath.Abs(historyFlags.root)
 	if err != nil {
 		return nil, fmt.Errorf("resolving workspace root: %w", err)
 	}
-	store, err := workspace.NewStoreWithSanitizer(root, run.NewSanitizer(appConfig.SecretValues(nil)...))
+	store, err := workspace.NewStore(root)
 	if err != nil {
 		return nil, fmt.Errorf("creating workspace store: %w", err)
 	}
@@ -160,6 +166,7 @@ func historyRecorder(cmd *cobra.Command) (*audit.Recorder, error) {
 	if err != nil {
 		return nil, err
 	}
+	rec.WithSecrets(appConfig.SecretValues(nil)...)
 	return rec, nil
 }
 

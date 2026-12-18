@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 
 	"github.com/spf13/cobra"
 	"path/filepath"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
-	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
@@ -35,14 +35,15 @@ type historyEnv struct {
 func newHistoryEnv(t *testing.T, policy audit.Policy, events ...audit.Event) *historyEnv {
 	t.Helper()
 	root := t.TempDir()
-	store, err := workspace.NewStoreWithSanitizer(root, run.NewSanitizer())
+	store, err := workspace.NewStore(root)
 	if err != nil {
-		t.Fatalf("NewStoreWithSanitizer: %v", err)
+		t.Fatalf("NewStore: %v", err)
 	}
 	rec, err := audit.NewRecorder(store, audit.SourceChat, nil, policy)
 	if err != nil {
 		t.Fatalf("NewRecorder: %v", err)
 	}
+	rec.WithSecrets("SEKRET-TOKEN-VALUE")
 	now := time.Now()
 	for i, e := range events {
 		e.Time = now.Add(-time.Duration(i) * time.Hour)
@@ -287,6 +288,78 @@ func TestTelegramHistory_ShowsAPersonTheRecordDoesNotName(t *testing.T) {
 	}
 	if !strings.Contains(out2, "(empty)") {
 		t.Errorf("history = %q, want it to say the record holds nothing", out2)
+	}
+}
+
+func TestHistory_RedactsARecordThisNewsroomDidNotWrite(t *testing.T) {
+	// The newsroom redacted the question where it was written, and a record on
+	// disk is a file an operator can also edit. Printing one is the last place a
+	// credential could reach a terminal, so it is redacted again here — with the
+	// policy the writer used, and while the chat, which names who asked, is
+	// printed as it is.
+	env := newHistoryEnv(t, audit.Policy{RetainDays: 7})
+	// The value the record holds is a configured secret the way a bot token is:
+	// named by an environment variable, so the reader resolves it the same way the
+	// writer did.
+	t.Setenv("NEWSROOM_TELEGRAM_BOT_TOKEN", "SEKRET-TOKEN-VALUE")
+	swapAppConfig(t, config.New(&config.File{
+		Telegram: config.TelegramSection{
+			AuditRetainDays: inumPtr(7),
+			AuditMaxRecords: inumPtr(0),
+		},
+		Notify: config.NotifySection{BotToken: &config.APIKey{Env: "NEWSROOM_TELEGRAM_BOT_TOKEN"}},
+	}, "test"))
+	writeHandMadeRecord(t, env.root, audit.Event{
+		Time:    time.Now(),
+		Source:  audit.SourceChat,
+		Kind:    audit.KindMessage,
+		Payload: "hola token=abcd1234Efggh5678 y SEKRET-TOKEN-VALUE",
+		ChatID:  "191239431",
+		Outcome: audit.OutcomeAnswered,
+		Detail:  "I only act on commands.",
+	})
+
+	out, err := env.run(t)
+	if err != nil {
+		t.Fatalf("doTelegramHistory: %v", err)
+	}
+	if strings.Contains(out, "SEKRET-TOKEN-VALUE") {
+		t.Errorf("a configured secret was printed: %s", out)
+	}
+	if strings.Contains(out, "abcd1234Efggh5678") {
+		t.Errorf("a credential-shaped value was printed: %s", out)
+	}
+	if !strings.Contains(out, "[REDACTED]") {
+		t.Errorf("the record was printed without redaction: %s", out)
+	}
+	if !strings.Contains(out, "chat 191239431") {
+		t.Errorf("the record lost who asked: %s", out)
+	}
+	if !strings.Contains(out, "I only act on commands.") {
+		t.Errorf("the record lost what the newsroom said: %s", out)
+	}
+}
+
+// writeHandMadeRecord writes a record document directly, the way a file this
+// newsroom did not write would look: a value the patterns do not recognise and
+// a value they do, both still in the payload.
+func writeHandMadeRecord(t *testing.T, root string, e audit.Event) {
+	t.Helper()
+	doc := map[string]any{
+		"version": 1,
+		"source":  audit.SourceChat,
+		"events":  []audit.Event{e},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshalling the record: %v", err)
+	}
+	store, err := workspace.NewStore(root)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if _, err := store.SaveState(audit.RecordFileName, raw); err != nil {
+		t.Fatalf("SaveState: %v", err)
 	}
 }
 
