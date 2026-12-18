@@ -547,3 +547,96 @@ func TestFinishedRunTooLongToNameCarriesNoReviewButtons(t *testing.T) {
 		t.Errorf("the surface logged %v, want it to say why there are no buttons", logged)
 	}
 }
+
+// TestTheReviewPayloadsAreTheDocumentedOnes pins the literals a review button
+// carries.
+//
+// The codes are renamed consistently in one commit, so no behavioural test can
+// catch a rename: this surface mints the code and resolves it. What a rename
+// would break is the record of the conversation (#253), which an operator reads
+// to see which button was pressed, and any other surface learning to write these
+// buttons.
+func TestTheReviewPayloadsAreTheDocumentedOnes(t *testing.T) {
+	const id = "run-abc123def456"
+	for _, want := range []struct{ code, token string }{
+		{ReviewApprove, "rv:run-abc123def456:ap"},
+		{ReviewChanges, "rv:run-abc123def456:ch"},
+		{ReviewReject, "rv:run-abc123def456:rj"},
+		{ReviewSources, "rv:run-abc123def456:sr"},
+		{ReviewChecks, "rv:run-abc123def456:ck"},
+		{reviewPageCode(1), "rv:run-abc123def456:pg1"},
+	} {
+		if got := reviewData(id, want.code); got != want.token {
+			t.Errorf("code %q is sent as %q, want %q", want.code, got, want.token)
+		}
+	}
+	// And the button set offers exactly those payloads, so the table above is not
+	// a table of codes nothing is built with.
+	seen := map[string]bool{}
+	for _, b := range reviewButtons(id, 3, 1) {
+		seen[b.Token] = true
+	}
+	for _, want := range []string{
+		"rv:run-abc123def456:ap", "rv:run-abc123def456:ch", "rv:run-abc123def456:rj",
+		"rv:run-abc123def456:sr", "rv:run-abc123def456:ck",
+	} {
+		if !seen[want] {
+			t.Errorf("the review buttons do not carry %q", want)
+		}
+	}
+}
+
+func TestAOnePageThreadIsNotOfferedAPagingButton(t *testing.T) {
+	// A paging button on a one-page thread says the same thing twice, and worse:
+	// pressing it answers with the page the operator was already reading.
+	svc := reviewService()
+	svc.artifacts["run-abc123def456:thread"] = app.RunArtifact{
+		Kind: "thread", Data: []byte("one post and no more")}
+	chat := reviewChat(t, svc, &fakeBot{}, nil)
+
+	buttons := chat.threadReviewButtons("run-abc123def456")
+	for _, b := range buttons {
+		if strings.Contains(b.Token, ":"+ReviewPagePrefix) {
+			t.Errorf("a one-page thread carried the paging button %q", b.Token)
+		}
+	}
+	if len(buttons) != 5 {
+		t.Errorf("a one-page thread carried %d buttons, want the five decisions", len(buttons))
+	}
+
+	// Two pages, and the window offers both of them.
+	svc.artifacts["run-abc123def456:thread"] = app.RunArtifact{
+		Kind: "thread", Data: []byte("first post\n\nsecond post")}
+	buttons = chat.threadReviewButtons("run-abc123def456")
+	paging := 0
+	for _, b := range buttons {
+		if strings.Contains(b.Token, ":"+ReviewPagePrefix) {
+			paging++
+		}
+	}
+	if paging != 2 {
+		t.Errorf("a two-page thread carried %d paging buttons, want two", paging)
+	}
+}
+
+func TestASourceListLongerThanOneMessageIsCut(t *testing.T) {
+	// One artifact inside one message is bounded by the Bot API's message ceiling
+	// (4096 characters) and by the surface's own bound on what one button's answer
+	// should carry. The cut is on a rune boundary, so a multibyte source name is
+	// never cut in half.
+	svc := reviewService()
+	svc.artifacts["run-abc123def456:sources"] = app.RunArtifact{
+		Kind: "sources", Data: []byte(strings.Repeat("elpais.com/análisis\n", 400))}
+	chat := reviewChat(t, svc, &fakeBot{}, nil)
+
+	if err := pressReview(t, chat, ReviewSources); err != nil {
+		t.Fatalf("press sources: %v", err)
+	}
+	got := botOf(chat).lastText(t)
+	if n := len([]rune(got)); n > maxArtifactBytes+len(SourcesHeading)+200 {
+		t.Errorf("the sources answer is %d runes, over the bound of %d", n, maxArtifactBytes)
+	}
+	if !strings.Contains(got, "elpais.com") {
+		t.Errorf("the cut answer does not begin with the sources: %q", got[:min(80, len(got))])
+	}
+}

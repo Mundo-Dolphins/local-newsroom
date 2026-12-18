@@ -50,6 +50,9 @@ type fakeBot struct {
 	polls    int
 	offsets  []int64
 	updates  []notify.Update
+	// menuEr makes the next SendMenu fail, which is how a test says "the
+	// question never arrived" without a Telegram that is down.
+	menuEr error
 }
 
 func (f *fakeBot) SendText(_ context.Context, chatID, text string, replyTo int) (string, error) {
@@ -62,6 +65,11 @@ func (f *fakeBot) SendText(_ context.Context, chatID, text string, replyTo int) 
 func (f *fakeBot) SendMenu(_ context.Context, chatID, text string, buttons []notify.Button, replyTo int) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.menuEr != nil {
+		err := f.menuEr
+		f.menuEr = nil
+		return "", err
+	}
 	f.sent = append(f.sent, sentText{chatID: chatID, text: text, replyTo: replyTo})
 	f.menus = append(f.menus, sentMenu{chatID: chatID, text: text, buttons: buttons, replyTo: replyTo})
 	return "4242", nil

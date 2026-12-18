@@ -144,8 +144,14 @@ func TestRunIsTheSameConversationAsStart(t *testing.T) {
 	if botOf(chat).count() != before+1 {
 		t.Errorf("/run answered %d messages, want one", botOf(chat).count()-before)
 	}
-	if len(start(t, chat)) == 0 {
-		t.Fatal("/run asked nothing")
+	// The keyboard has to come from /run itself. Asking with /start afterwards
+	// would prove only that /start works.
+	menu := botOf(chat).lastMenu(t)
+	if len(menu.buttons) == 0 {
+		t.Fatalf("/run answered with %q and no buttons, want the first question", menu.text)
+	}
+	if !strings.Contains(menu.text, escapeHTML(flow.StepProfile.Question())) {
+		t.Errorf("/run asked %q, want the first question", menu.text)
 	}
 }
 
@@ -698,4 +704,155 @@ func lastEvent(t *testing.T, rec *fakeRecorder) audit.Event {
 		t.Fatal("the surface recorded nothing")
 	}
 	return all[len(all)-1]
+}
+
+// ---------------------------------------------------------------------------
+// The codes on the wire, and the refusals a conversation can earn
+// ---------------------------------------------------------------------------
+
+// TestTheCodesOnTheWireAreTheDocumentedOnes pins the payloads a keyboard
+// carries.
+//
+// The codes are renamed consistently in one commit, so no behavioural test can
+// catch a rename: the newsroom mints the code and resolves it. What would break
+// is an operator reading the record of the conversation (#253) or another
+// surface learning to write these buttons, so the literals are the contract.
+func TestTheCodesOnTheWireAreTheDocumentedOnes(t *testing.T) {
+	for _, want := range []struct{ code, token string }{
+		{flow.ChoosePrefix + "0", "nr:abc123:o0"},
+		{flow.ChoosePrefix + "1", "nr:abc123:o1"},
+		{flow.CodeCancel, "nr:abc123:x"},
+		{flow.CodeStart, "nr:abc123:y"},
+	} {
+		got, err := flow.Data("abc123", want.code)
+		if err != nil {
+			t.Fatalf("Data(%q): %v", want.code, err)
+		}
+		if got != want.token {
+			t.Errorf("code %q is sent as %q, want %q", want.code, got, want.token)
+		}
+	}
+
+	// The confirm question is the one that carries the start code, and every
+	// question carries cancel.
+	svc := flowService()
+	mat := &fakeMaterial{days: []app.ImportedDay{{Date: time.Now().UTC().Truncate(24 * time.Hour), Count: 3}}}
+	chat := newFlowChat(t, svc, &fakeBot{}, mat, nil)
+	buttons := start(t, chat)
+	if codeOfButton(t, buttons, flow.CodeCancel) == "" {
+		t.Error("the first question carried no cancel button")
+	}
+	for _, code := range []string{flow.CodeStart} {
+		for _, b := range buttons {
+			if strings.HasSuffix(b.Token, ":"+code) {
+				t.Errorf("the first question carried the start button %q", b.Token)
+			}
+		}
+	}
+
+	// Walk to the confirm question and read the buttons it offers there.
+	id := flowIDOf(t, buttons[0].Token)
+	// Profile, recipe, format, then live search: the day question is skipped for a
+	// live run, so the confirm question is the fifth menu.
+	for i := 0; i < 4; i++ {
+		if err := pressFlow(t, chat, "nr:"+id+":"+flow.ChoosePrefix+"0"); err != nil {
+			t.Fatalf("press %d: %v", i, err)
+		}
+	}
+	menu := askedNow(t, chat)
+	if !strings.Contains(menu.text, escapeHTML(flow.StepConfirm.Question())) {
+		t.Fatalf("the conversation ended on %q, want the confirm question", menu.text)
+	}
+	if got := codeOfButton(t, menu.buttons, flow.CodeStart); got != "nr:"+id+":"+flow.CodeStart {
+		t.Errorf("the confirm button is %q, want %q", got, "nr:"+id+":"+flow.CodeStart)
+	}
+}
+
+func TestTheSourceValuesAreTheOnesTheRecipeReads(t *testing.T) {
+	// The source is chosen by value, and the value is what a recipe input of type
+	// material would carry, so it is part of the surface's contract rather than an
+	// internal label.
+	values := []string{}
+	for _, opt := range flow.SourceOptions() {
+		values = append(values, opt.Value)
+	}
+	if len(values) != 2 || values[0] != "live" || values[1] != "corpus" {
+		t.Errorf("the sources offered are %v, want live and corpus", values)
+	}
+	for _, value := range values {
+		if _, ok := flow.ParseSource(value); !ok {
+			t.Errorf("the source %q the surface offers cannot be read back", value)
+		}
+	}
+	// And the corpus source is the one that reads the archive: reading it back as
+	// the other source would spend a live search on an imported day.
+	src, ok := flow.ParseSource("corpus")
+	if !ok || src != flow.SourceCorpus {
+		t.Errorf("ParseSource(%q) = %v, %v", "corpus", src, ok)
+	}
+}
+
+func TestAQuestionThatCouldNotBeSentLeavesNoConversation(t *testing.T) {
+	// A message with buttons under it that the newsroom cannot answer is worse
+	// than no message, so the conversation is dropped when the question does not
+	// arrive rather than left in the registry to fill up.
+	svc := flowService()
+	bot := &fakeBot{menuEr: errors.New("telegram said no")}
+	chat := newFlowChat(t, svc, bot, nil, nil)
+
+	if err := chat.Handle(context.Background(), messageUpdate(1, boundChat, "/start")); err == nil {
+		t.Fatal("/start succeeded although the question could not be sent")
+	}
+	if chat.flows.Len() != 0 {
+		t.Errorf("a conversation whose question never arrived is still in the registry")
+	}
+}
+
+func TestTheDayQuestionIsRefusedWhenTheArchiveHoldsNothingDated(t *testing.T) {
+	// An archive that exists but holds no dated material is a real state: the
+	// import ran and every record is undated. Offering a day menu over it would be
+	// a menu with one button that reads nothing.
+	svc := flowService()
+	mat := &fakeMaterial{}
+	chat := newFlowChat(t, svc, &fakeBot{}, mat, nil)
+
+	id := flowIDOf(t, start(t, chat)[0].Token)
+	// profile, recipe, format, then the source.
+	for _, code := range []string{"o0", "o0", "o0", "o1"} {
+		if err := pressFlow(t, chat, "nr:"+id+":"+code); err != nil {
+			t.Fatalf("press %s: %v", code, err)
+		}
+	}
+	if got := askedNow(t, chat).text; !strings.Contains(got, "newsroom import") {
+		t.Errorf("an empty archive was answered with %q, want it to say what to run", got)
+	}
+	if mat.calls == 0 {
+		t.Error("the day menu never read the archive")
+	}
+	// A refusal is an answer to one question, not the end of the conversation:
+	// the operator can press Cancel and be told what happened.
+	if _, open := chat.flows.Get(id); !open {
+		t.Error("a refused press dropped the conversation")
+	}
+}
+
+func TestAFailedRunCarriesNoReviewButtons(t *testing.T) {
+	// The review buttons are a decision about finished work. A failed run has
+	// nothing to approve, and the buttons the notification path signs for a
+	// failure are the retry.
+	svc := flowService()
+	svc.runs = []app.RunInfo{{ID: "run-1", Profile: "javi", Status: notify.StatusFailed}}
+	svc.details["run-1"] = app.RunDetail{RunInfo: svc.runs[0], Reason: "the writer ran out of context"}
+	bot := &fakeBot{}
+	chat := newFlowChat(t, svc, bot, nil, nil)
+
+	buttons := chat.runButtons(svc.details["run-1"])
+	for _, b := range buttons {
+		if isReviewPress(b.Token) {
+			t.Errorf("a failed run carried the review button %q", b.Token)
+		}
+	}
+	if len(buttons) == 0 {
+		t.Error("a failed run carried no buttons at all")
+	}
 }
