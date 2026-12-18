@@ -24,6 +24,7 @@ v0.10 LLM provider rotation (ordering, fall-back, parking, provenance): [`docs/l
 Deterministic fact checking (what is checked, what is deliberately not, and why): [`docs/factcheck.md`](docs/factcheck.md)
 v0.10 remote review over Telegram (message, buttons, callback tokens): [`docs/remote-review.md`](docs/remote-review.md)
 v0.10 asking the newsroom for a run from Telegram (`telegram.bindings`, `--dry-run`): [`docs/telegram-chat.md`](docs/telegram-chat.md)
+v0.10 the record of that conversation (`state/telegram-chat.json`, `telegram history`): [`docs/telegram-chat.md`](docs/telegram-chat.md#10-the-record-of-the-conversation)
 
 > **The newsroom does not publish.** The review surface approves nothing and posts
 > nothing. Approving a run marks it approved, and another service reads the approved

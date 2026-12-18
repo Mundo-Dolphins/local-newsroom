@@ -42,8 +42,10 @@ summary at the end says how many records the window dropped, so a gap in the
 list is a record that was pruned and not one that was never written.
 
 Message text is recorded because it is the question. Anything that looks like a
-credential inside it is replaced before the record is written, and the bot
-token itself never appears at all.`,
+credential inside it is replaced before the record is written, and so is any
+configured secret value appearing verbatim — the bot token among them. What is
+not replaced is the chat and the user, which name who asked and are routing keys
+rather than credentials.`,
 	RunE: doTelegramHistory,
 }
 
