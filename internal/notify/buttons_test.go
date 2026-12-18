@@ -438,6 +438,14 @@ func TestAnswer_SaysWhatHappened(t *testing.T) {
 			&CallbackError{Reason: "stale"}, "expired"},
 		{"application error", Callback{Action: ActionCancel, RunID: "r1"},
 			errors.New("run not found"), "run not found"},
+		// A press the newsroom could not read has no action to name, so the
+		// reason is the only thing that can be said. "refused:" on its own reads
+		// as a bug in the newsroom rather than as a refusal.
+		{"unreadable press", Callback{},
+			&CallbackError{Reason: ReasonMalformed, Message: "not a button this newsroom issued"},
+			"not a button this newsroom issued"},
+		{"unlabelled action", Callback{}, &CallbackError{Reason: ReasonUnknown},
+			"refused"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

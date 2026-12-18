@@ -204,8 +204,8 @@ func TestBinding_DescribeNamesWhoItServes(t *testing.T) {
 func TestNewTable_RefusesTwoRowsForOneChatWhenNeitherNamesAPerson(t *testing.T) {
 	// Two rows for one chat and no user id on either is a chat that resolves to
 	// two profiles, and which one a run uses would depend on the order of the
-	// table. The refusal is the whole point of the check: the operator has to be
-	// told to narrow one of them to a person.
+	// table. The refusal is the whole point: the operator has to be told to
+	// narrow one of them to a person.
 	_, err := NewTable([]Binding{
 		{ChatID: "100", Profile: "javi"},
 		{ChatID: "100", Profile: "sports"},
@@ -215,6 +215,26 @@ func TestNewTable_RefusesTwoRowsForOneChatWhenNeitherNamesAPerson(t *testing.T) 
 	}
 	if !strings.Contains(err.Error(), "100") {
 		t.Errorf("err = %v, want it to name the chat", err)
+	}
+}
+
+func TestNewTable_AcceptsAChatWithARowForTheGroupAndARowForOnePerson(t *testing.T) {
+	// That is not a collision and not refusing it is deliberate: the person who
+	// asked gets the row narrowed to them and everybody else gets the chat's own
+	// row. /profiles lists both rows and marks the one a run would use, so the
+	// resolution is visible rather than implied by the order of the table.
+	table, err := NewTable([]Binding{
+		{ChatID: "100", Profile: "javi"},
+		{ChatID: "100", UserID: "42", Profile: "sports"},
+	})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	if b, ok := table.Resolve("100", "42"); !ok || b.Profile != "sports" {
+		t.Errorf("Resolve(100, 42) = %v, %v, want the row narrowed to the person", b, ok)
+	}
+	if b, ok := table.Resolve("100", "77"); !ok || b.Profile != "javi" {
+		t.Errorf("Resolve(100, 77) = %v, %v, want the chat's own row", b, ok)
 	}
 }
 

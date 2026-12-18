@@ -210,12 +210,16 @@ telegram:
     - profile: a
     - chat_id: "1"
     - chat_id: "1"
+      profile: x
+    - chat_id: "1"
       profile: b
     - chat_id: "2"
       profile: c
       default_format: newsletter
 `)
-	for _, want := range []string{"[0]", "[1]", "[2]", "[3]", "newsletter"} {
+	// Row 2 is the valid one the two rows around it collide with, so it is the
+	// row the refusal names rather than the row it refuses.
+	for _, want := range []string{"[0]", "[1]", "[3]", "[4]", "newsletter"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error = %v, want it to mention %s", err, want)
 		}

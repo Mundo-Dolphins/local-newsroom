@@ -292,6 +292,11 @@ func TestOverTheWire_APressIsVerifiedAndAnsweredOverTheWire(t *testing.T) {
 	if svcOf(chat).cancelled != 1 {
 		t.Errorf("cancelled = %d, want the press to cancel the run in flight", svcOf(chat).cancelled)
 	}
+	// The toast is the only confirmation an operator gets on a phone, and it is
+	// the one thing a fake at the Bot seam cannot check was spelled right.
+	if got := w.lastAnswers(t); len(got) != 1 || !strings.Contains(got[0], "run-1") {
+		t.Errorf("answers = %v, want the toast to say what was cancelled", got)
+	}
 }
 
 func TestOverTheWire_APressSignedWithAnotherTokenIsRefusedOverTheWire(t *testing.T) {
@@ -322,6 +327,16 @@ func TestOverTheWire_APressSignedWithAnotherTokenIsRefusedOverTheWire(t *testing
 	}
 	if svcOf(chat).cancelled != 0 {
 		t.Error("a press the newsroom could not verify cancelled a run")
+	}
+	// A button left showing nothing at all tells the operator the newsroom is
+	// broken rather than that the press was refused, and a toast that says
+	// "refused:" and stops there tells them the same thing by a different route.
+	got := w.lastAnswers(t)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "⚠️") {
+		t.Fatalf("answers = %v, want the refusal told to the operator", got)
+	}
+	if len([]rune(strings.TrimPrefix(got[0], "⚠️ "))) < 20 {
+		t.Errorf("answer = %q, want it to say why the press was refused", got[0])
 	}
 }
 

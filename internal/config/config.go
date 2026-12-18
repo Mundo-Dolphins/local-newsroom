@@ -229,29 +229,25 @@ func (s TelegramSection) Validate() error {
 
 		k := key{chat: strings.TrimSpace(b.ChatID), user: strings.TrimSpace(b.UserID)}
 		if n, dup := seen[k]; dup {
-			errs = append(errs, fmt.Errorf("%s: repeats the binding of %s #%d; one chat and one person must resolve to exactly one profile", where, describeBinding(k), n+1))
+			errs = append(errs, fmt.Errorf("%s: repeats the binding of %s #%d; one chat and one person must resolve to exactly one profile — give the second row a user_id or remove one of them", where, describeBinding(k), n+1))
 			continue
 		}
 		seen[k] = i
 	}
 
-	// A chat with two rows and no user id on either is a chat that resolves to
-	// two profiles. Rows that carry a user id are already distinguished by it,
-	// so they are not ambiguous — but two rows for the same chat where *one*
-	// names a person and the other does not are: the unqualified row would match
-	// the qualified person too, and which one wins would depend on the order.
-	unqualified := make(map[string]int, len(s.Bindings))
-	for i, b := range s.Bindings {
-		chat := strings.TrimSpace(b.ChatID)
-		if strings.TrimSpace(b.UserID) != "" {
-			continue
-		}
-		if _, dup := unqualified[chat]; dup {
-			errs = append(errs, fmt.Errorf("telegram.bindings[%d]: chat %s has a second row without a user_id; give one of them a user_id so the chat resolves to one profile", i, chat))
-			continue
-		}
-		unqualified[chat] = i
-	}
+	// # Why there is no second pass for a chat with two rows
+	//
+	// Two rows that neither names a person are the same collision as any other:
+	// their key is the chat and the empty person, so the check above refuses them
+	// first and a pass afterwards looking for a chat with two unqualified rows
+	// can never find one.
+	//
+	// A chat with one row narrowed to a person and one row that is not is not a
+	// collision either, and not refusing it is deliberate: Resolve prefers the
+	// row narrowed to the person who asked and falls back to the chat's own row
+	// for everybody else, which is what a table that says "this chat, and this
+	// person separately" means. /profiles lists both rows and marks the one a run
+	// would use, so the operator can see what the chat resolves to.
 
 	return errors.Join(errs...)
 }

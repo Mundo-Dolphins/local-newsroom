@@ -60,9 +60,8 @@ type Table struct {
 	rows []Binding
 }
 
-// NewTable builds the table. It refuses a table that cannot be read one way:
-// two rows for the same chat and person, or two rows for the same chat with
-// neither narrowed to a person.
+// NewTable builds the table. It refuses one shape of table: two rows that
+// serve the same chat and the same person.
 func NewTable(rows []Binding) (*Table, error) {
 	if len(rows) == 0 {
 		return &Table{}, nil
@@ -70,6 +69,14 @@ func NewTable(rows []Binding) (*Table, error) {
 	// The key is who the row serves, not what it says: two rows for the same
 	// chat and person are ambiguous even when they name different profiles,
 	// and "the last one wins" would make a run depend on list order.
+	//
+	// # Why there is no second check for a chat with two rows
+	//
+	// Two rows that neither names a person are the same collision as any other:
+	// their key is the chat and the empty person, so the check above refuses
+	// them first. A pass over the table afterwards looking for a chat with two
+	// unqualified rows can never find one, and a check that cannot fire is a
+	// comment that reads like a rule.
 	seen := make(map[Binding]bool, len(rows))
 	out := make([]Binding, 0, len(rows))
 	for _, r := range rows {
@@ -93,21 +100,6 @@ func NewTable(rows []Binding) (*Table, error) {
 		}
 		seen[key] = true
 		out = append(out, r)
-	}
-
-	// Two unqualified rows for one chat are the ambiguity that cannot be
-	// resolved by specificity: both match everybody in the chat.
-	byChat := make(map[string][]Binding, len(out))
-	for _, r := range out {
-		if !r.Scoped() {
-			byChat[r.ChatID] = append(byChat[r.ChatID], r)
-		}
-	}
-	for chat, matches := range byChat {
-		if len(matches) > 1 {
-			return nil, fmt.Errorf("%w: chat %s has %d rows and none is narrowed to a person; "+
-				"give one of them a user_id so the chat resolves to one profile", ErrAmbiguousChat, chat, len(matches))
-		}
 	}
 
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Scoped() && !out[j].Scoped() })
