@@ -146,8 +146,9 @@ type Event struct {
 	// Kind is whether the update carried a message or a button press.
 	Kind Kind `json:"kind"`
 
-	// Command is the command the update asked for, spelled as typed but
-	// lowercased ("/new"). It is empty for free text, which is not a command.
+	// Command is the command the update asked for, as it was typed: a leading
+	// slash, lowercased ("/new"). It is empty for free text, which is not a
+	// command, and for a button press, which has no command.
 	Command string `json:"command,omitempty"`
 
 	// Payload is the message text or the callback data, after redaction.

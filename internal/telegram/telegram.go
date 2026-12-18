@@ -261,8 +261,10 @@ func (c *Chat) dispatch(ctx context.Context, u notify.Update, ev *audit.Event) e
 	if !ok {
 		// The refusal is the whole point of the table: a chat that is not bound
 		// is told what it would need, rather than running under whatever profile
-		// the newsroom happens to default to.
-		ev.Profile = ""
+		// the newsroom happens to default to. The record says refused for the
+		// same reason the press path does: a chat the newsroom declines is the
+		// update an operator asks about afterwards.
+		ev.Outcome = audit.OutcomeRefused
 		return t.reply(ctx, UnboundChat())
 	}
 	ev.Profile = binding.Profile
@@ -271,7 +273,11 @@ func (c *Chat) dispatch(ctx context.Context, u notify.Update, ev *audit.Event) e
 		ev.Outcome = audit.OutcomeRefused
 		return t.reply(ctx, fmt.Sprintf("%s\n\n%s", err, Help()))
 	}
-	ev.Command = req.Name
+	if req.Name != "" {
+		// Recorded as it was typed, slash and all: an operator grepping the
+		// record looks for the command they sent, not for its parsed name.
+		ev.Command = "/" + req.Name
+	}
 	switch req.Kind {
 	case KindFreeText:
 		// Free text is refused rather than treated as a topic, and the record

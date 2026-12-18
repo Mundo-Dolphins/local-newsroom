@@ -265,9 +265,9 @@ func (r *Recorder) prune(events []Event) ([]Event, int) {
 // split. Nothing here can carry a secret: the payload has been redacted, and the
 // fields are ids.
 func (r *Recorder) log(e Event) {
-	r.printf("audit: %s update=%d chat=%s user=%s kind=%s command=%s profile=%s run=%s outcome=%s redacted=%d detail=%s",
-		e.Source, e.UpdateID, quote(e.ChatID), quote(e.UserID), e.Kind, quote(e.Command),
-		quote(e.Profile), quote(e.RunID), e.Outcome, e.Redacted, quote(e.Detail))
+	r.printf("audit: at=%s %s update=%d chat=%s user=%s kind=%s command=%s profile=%s run=%s outcome=%s redacted=%d detail=%s",
+		e.Time.Format(time.RFC3339), e.Source, e.UpdateID, quote(e.ChatID), quote(e.UserID), e.Kind,
+		quote(e.Command), quote(e.Profile), quote(e.RunID), e.Outcome, e.Redacted, quote(e.Detail))
 }
 
 // printf writes a line of the recorder's own log, when one was configured.
