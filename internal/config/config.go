@@ -177,6 +177,15 @@ type TelegramSection struct {
 	// Zero means the default. It is the bound that holds when a newsroom types
 	// far more than the window assumes.
 	AuditMaxRecords *int `yaml:"audit_max_records"`
+
+	// FlowTimeoutMinutes is how long a keyboard-driven run waits for its next
+	// answer before the conversation is cancelled (issue #254). Zero means the
+	// default.
+	//
+	// It is a bound on a conversation, not on a job: an unanswered question
+	// holds a pending state in memory and a keyboard on somebody's screen, and
+	// neither should outlive the person asking.
+	FlowTimeoutMinutes *int `yaml:"flow_timeout_minutes"`
 }
 
 // TelegramBinding is one row of the chat → profile table.

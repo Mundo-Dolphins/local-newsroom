@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/flow"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/run"
 )
 
 // reviewService is a newsroom with one finished run, its thread and its verdict.
@@ -467,5 +469,81 @@ func TestReviewPressNeedsAllThreeFields(t *testing.T) {
 	}
 	if !isReviewPress("rv:run-x:ap") || isReviewPress("nr:run-x:o0") || isReviewPress("nope") {
 		t.Error("isReviewPress claims a payload that is not this surface's")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Requirement 6: the Bot API ceilings, checked rather than assumed
+// ---------------------------------------------------------------------------
+
+func TestReviewPayloadsStayInsideTheDocumentedCeiling(t *testing.T) {
+	// The ceiling is the Bot API's own: InlineKeyboardButton.callback_data is
+	// documented as 1-64 bytes. Read at the time of writing from
+	// https://core.telegram.org/bots/api/types/inlinekeyboardbutton.
+	const ceiling = 64
+
+	// The worst case the builders can emit: a run id at the longest length a
+	// review button will name, and the longest code (a page number).
+	for _, id := range []string{
+		"r",
+		"run-20261218T101010Z-abcdef012345", // what the manifest derives today
+		strings.Repeat("x", reviewIDBudget), // the longest id a button will name
+	} {
+		for _, buttons := range [][]notify.Button{
+			reviewButtons(id, 1, 1),
+			reviewButtons(id, 400, 200),
+		} {
+			for _, b := range buttons {
+				if len(b.Token) < 1 || len(b.Token) > ceiling {
+					t.Errorf("button %q carries %d bytes of callback data, want 1..%d",
+						b.Token, len(b.Token), ceiling)
+				}
+			}
+		}
+	}
+
+	// The manifest bounds a run id body at 128 characters, so "run-" plus that
+	// body is longer than any review button can carry. It gets no buttons rather
+	// than a keyboard Telegram refuses to deliver.
+	long := run.RunIDPrefix + strings.Repeat("z", 128)
+	if reviewFits(long) {
+		t.Fatal("a run id past the manifest's ceiling was treated as nameable on a button")
+	}
+	if got := reviewButtons(long, 3, 1); len(got) != 0 {
+		t.Errorf("a run id too long for a button built %d buttons", len(got))
+	}
+	if !reviewFits(strings.Repeat("z", reviewIDBudget)) {
+		t.Error("the longest nameable id was refused")
+	}
+	// And the budget leaves room for the longest code the builders emit.
+	if len(reviewData(strings.Repeat("z", reviewIDBudget), reviewPageCode(9999))) > ceiling {
+		t.Errorf("the longest payload is %d bytes, over %d",
+			len(reviewData(strings.Repeat("z", reviewIDBudget), reviewPageCode(9999))), ceiling)
+	}
+}
+
+func TestFinishedRunTooLongToNameCarriesNoReviewButtons(t *testing.T) {
+	// The id is too long, the run is real, and the message must not look like a
+	// message with no buttons on it.
+	svc := reviewService()
+	long := run.RunIDPrefix + strings.Repeat("z", 128)
+	svc.runs = []app.RunInfo{{ID: long, Profile: "javi", Status: notify.StatusSucceeded}}
+	svc.details[long] = app.RunDetail{RunInfo: svc.runs[0]}
+	svc.artifacts[long+":thread"] = app.RunArtifact{Kind: "thread", Data: []byte("post")}
+	bot := &fakeBot{}
+	var logged []string
+	chat := reviewChat(t, svc, bot, nil)
+	chat.logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+
+	buttons := chat.runButtons(svc.details[long])
+	for _, b := range buttons {
+		// The notification path still offers its own buttons: they name the run
+		// by a signed token, not by its id, so they are unaffected.
+		if isReviewPress(b.Token) {
+			t.Errorf("a run too long to name carried the review button %q", b.Token)
+		}
+	}
+	if len(logged) == 0 || !strings.Contains(logged[0], "too long") {
+		t.Errorf("the surface logged %v, want it to say why there are no buttons", logged)
 	}
 }

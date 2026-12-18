@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/flow"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
 )
 
@@ -174,6 +175,14 @@ func isReviewPress(data string) bool {
 // No button is offered when there is a single page: a paging button on a
 // one-page thread says the same thing twice.
 func reviewButtons(id string, pages int, page int) []notify.Button {
+	if !reviewFits(id) {
+		// A payload over the Bot API's ceiling is not sent and not truncated: cut
+		// to 64 bytes it parses as a shorter, different payload, and a keyboard
+		// Telegram refuses to deliver is a keyboard nobody pressed. So the run gets
+		// no review buttons and the operator is told why, which is a worse
+		// experience than a long id but not a broken one.
+		return nil
+	}
 	out := []notify.Button{
 		{Label: "✅ Approve", Token: reviewData(id, ReviewApprove)},
 		{Label: "🔁 Request changes", Token: reviewData(id, ReviewChanges)},
@@ -213,12 +222,29 @@ func reviewPageCode(page int) string { return ReviewPagePrefix + fmt.Sprint(page
 // reviewData is the callback payload of one review button.
 func reviewData(id, code string) string { return reviewPrefix + ":" + id + ":" + code }
 
+// reviewMaxCodeBytes is the longest code a review button carries: "pg" plus four
+// page digits, which is a thread of ten thousand posts and more than any run
+// renders.
+const reviewMaxCodeBytes = 6
+
+// reviewIDBudget is the longest run id a review button can name.
+//
+// The payload is "<prefix>:<id>:<code>" and the Bot API allows 64 bytes in it, so
+// the id has to fit inside what the prefix, the two separators and the longest
+// code leave over. A run id is "run-" plus a body the manifest bounds at 128
+// characters, which is longer than that budget, so the bound is real and not a
+// formality: an id at the manifest's ceiling gets no review buttons.
+const reviewIDBudget = flow.MaxCallbackBytes - len(reviewPrefix) - 2 - reviewMaxCodeBytes
+
+// reviewFits reports whether a review button can name this run at all.
+func reviewFits(id string) bool { return len(id) <= reviewIDBudget }
+
 // maxReviewPages is how many paging buttons one message carries at once.
 //
 // The Bot API documents no ceiling on the number of buttons in a keyboard, so
 // this is not a workaround for a limit; it is the width of a window an operator
-// on a phone can page through. What the Bot API does bound is the callback
-// payload at 64 bytes, and "rv:" plus a full run id plus a code is 39 of them.
+// on a phone can page through. What the Bot API does bound is the callback payload
+// at 64 bytes; see reviewIDBudget for what that leaves of a run id.
 const maxReviewPages = 5
 
 // pageWindow is the run's answer to "show me page N of the thread".

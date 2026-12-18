@@ -368,6 +368,12 @@ defaults:
 # of the review surface above and shares its bot credential and its switch:
 # notify.enabled turns both on, because one newsroom has one bot.
 #
+# Since issue #254 the same chat is drivable with buttons alone: /start (or
+# /run) asks one question at a time — profile, recipe, format, source, day —
+# edits the run's progress into ONE message, and ends it with the review buttons
+# (approve, request changes, reject, sources, checks, pages). Nothing in that
+# path needs typed prose; a recipe is what carries the topic.
+#
 # Each chat is bound to ONE profile, and that single fact is the whole isolation
 # contract — a chat bound to an author layer cannot reach another layer's voice,
 # curated examples or recipes, because the newsroom never asks for them. A chat
@@ -385,6 +391,7 @@ defaults:
 # ---------------------------------------------------------------------------
 # telegram:
 #   poll_timeout: 25                # seconds the poll is held open, 0..86400; or: NEWSROOM_TELEGRAM_POLL_TIMEOUT
+#   flow_timeout_minutes: 15        # minutes an unanswered button question waits, 1..1440
 #   bindings:
 #     - chat_id: "191239431"        # a routing key, so a literal — not a secret
 #       profile: mundodolphins      # the profile a run from this chat uses
@@ -405,3 +412,13 @@ defaults:
 #
 #   audit_retain_days: 90           # days of conversation to keep, 0..3650; or: NEWSROOM_TELEGRAM_AUDIT_RETAIN_DAYS
 #   audit_max_records: 5000         # records to keep, 0..100000; or: NEWSROOM_TELEGRAM_AUDIT_MAX_RECORDS
+#
+#   An unanswered question does not wait forever (issue #254): after
+#   flow_timeout_minutes the conversation is cancelled, the chat is told what it
+#   lost, and the pending state is dropped — a keyboard on somebody's screen is
+#   not something to leave out overnight. 0 is refused rather than read as
+#   "never", and the sweep that drops it runs on the same interval.
+#
+#   The day menu reads the imported archive (issues #248 and #249) when
+#   archive.db_path names a file that already exists. It never creates one: a
+#   newsroom that has not run `newsroom import` yet is offered live search alone.

@@ -463,7 +463,13 @@ func (c *Chat) threadReviewButtons(id string) []notify.Button {
 		return reviewButtons(id, 0, 0)
 	}
 	_, _, pages := pageWindow(string(thread.Data), 1)
-	return reviewButtons(id, pages, 1)
+	buttons := reviewButtons(id, pages, 1)
+	if len(buttons) == 0 {
+		// The run is real and finished; only its id is too long to name on a
+		// button. Saying so beats a message that looks like it has no buttons.
+		c.log("telegram: run %s is too long to name on a review button, so the finished run carries none", id)
+	}
+	return buttons
 }
 
 // ---------------------------------------------------------------------------

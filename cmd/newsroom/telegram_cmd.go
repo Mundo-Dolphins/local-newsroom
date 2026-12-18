@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/archive"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/config"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/telegram"
 	telegramfactory "github.com/Mundo-Dolphins/local-newsroom/internal/telegram/factory"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
@@ -165,13 +168,21 @@ func doTelegram(cmd *cobra.Command, _ []string) error {
 	}
 	recorder.WithSecrets(appConfig.SecretValues(nil)...)
 
+	material, closeMaterial, err := chatMaterial(logf)
+	if err != nil {
+		return err
+	}
+	defer closeMaterial()
+
 	chat, err := telegram.NewChat(telegram.Config{
-		Table:     table,
-		Service:   session,
-		Publisher: newChatPublication(session),
-		Bot:       bot,
-		Logf:      logf,
-		Recorder:  recorder,
+		Table:       table,
+		Service:     session,
+		Publisher:   newChatPublication(session),
+		Bot:         bot,
+		Logf:        logf,
+		Recorder:    recorder,
+		Material:    material,
+		FlowTimeout: settings.FlowTimeout,
 	})
 	if err != nil {
 		return err
@@ -235,4 +246,38 @@ func dryRunTelegram(cmd *cobra.Command, bot telegram.Bot, table *telegram.Table)
 // file the operator believes holds something else.
 func telegramLogf(cmd *cobra.Command, format string, args ...any) {
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
+}
+
+// chatMaterial opens the imported archive the day menu reads (issue #254).
+//
+// # Why the archive is opened only when the file is already there
+//
+// Opening an archive creates it. A newsroom that has never run newsroom import
+// has no archive, and a chat surface that created one on startup would leave an
+// empty database behind and answer the day menu with a corpus that does not
+// exist. So the file is looked for first, and a newsroom without one is offered
+// the only source it can read: the source question then has one button instead of
+// two, which is a better answer than an empty calendar.
+//
+// The returned close is always safe to call, including when nothing was opened.
+func chatMaterial(logf func(string, ...any)) (telegram.Material, func(), error) {
+	nothing := func() {}
+	dbPath, _, err := appConfig.GetString(config.SettingArchiveDBPath, config.Override{})
+	if err != nil {
+		return nil, nothing, err
+	}
+	if strings.TrimSpace(dbPath) == "" {
+		logf("telegram: no imported corpus is configured, so the day menu reads live search only")
+		return nil, nothing, nil
+	}
+	if _, statErr := os.Stat(dbPath); statErr != nil {
+		logf("telegram: %s does not exist yet, so the day menu reads live search only; run newsroom import first", dbPath)
+		return nil, nothing, nil
+	}
+	// #nosec G304 -- the path is the operator's own configured archive, read to answer their own question
+	store, err := archive.NewSQLiteStore(dbPath)
+	if err != nil {
+		return nil, nothing, fmt.Errorf("telegram: the imported corpus at %s could not be opened: %w", dbPath, err)
+	}
+	return store, func() { store.Close() }, nil //nolint:errcheck
 }

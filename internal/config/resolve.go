@@ -135,6 +135,19 @@ const DefaultTelegramAuditMaxRecords = "5000"
 // setting this feature must not have.
 const MaxTelegramAuditRetainDays = 3650
 
+// SettingTelegramFlowTimeoutMinutes is how long a keyboard-driven run waits for
+// its next answer (issue #254).
+const SettingTelegramFlowTimeoutMinutes = "telegram.flow_timeout_minutes"
+
+// DefaultTelegramFlowTimeoutMinutes is how long an unanswered question waits.
+// Fifteen minutes is long enough to pick up a phone and short enough that the
+// keyboard on the screen is not stale by the time it is answered.
+const DefaultTelegramFlowTimeoutMinutes = "15"
+
+// MaxTelegramFlowTimeoutMinutes is the longest a conversation is kept open, one
+// day. A pending state older than that is a memory leak with a friendly name.
+const MaxTelegramFlowTimeoutMinutes = 1440
+
 // MaxTelegramAuditMaxRecords is the largest record bound accepted, one hundred
 // thousand. The record is one JSON document rewritten per update, so a bound
 // large enough to matter would make every update rewrite a file large enough to
@@ -1084,6 +1097,19 @@ var Settings = []Setting{
 		kind:     kindInt,
 		validate: validateIntRange(0, MaxTelegramAuditRetainDays),
 		file:     func(f File) (string, bool) { return inum(f.Telegram.AuditRetainDays) },
+	},
+	{
+		// SettingTelegramFlowTimeoutMinutes bounds how long a half-answered
+		// conversation is kept (issue #254). Zero is refused rather than read as
+		// "never": an unanswered question holds a pending state and a keyboard on
+		// somebody's screen, and the newsroom has no way to say when it stopped
+		// mattering.
+		Name:     SettingTelegramFlowTimeoutMinutes,
+		EnvVar:   "NEWSROOM_TELEGRAM_FLOW_TIMEOUT_MINUTES",
+		Default:  DefaultTelegramFlowTimeoutMinutes,
+		kind:     kindInt,
+		validate: validateIntRange(1, MaxTelegramFlowTimeoutMinutes),
+		file:     func(f File) (string, bool) { return inum(f.Telegram.FlowTimeoutMinutes) },
 	},
 	{
 		// SettingTelegramAuditMaxRecords bounds the same record by count, which

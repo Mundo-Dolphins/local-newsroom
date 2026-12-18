@@ -178,6 +178,10 @@ func NewChat(cfg Config) (*Chat, error) {
 	case cfg.Bot == nil:
 		return nil, errors.New("telegram: the chat surface needs a notification path to answer on")
 	}
+	// The sweep runs as often as the patience: sweeping less often than a
+	// conversation is kept would leave an operator answering an expired keyboard,
+	// and sweeping more often would read the registry for nothing.
+	registry := newFlowRegistry(cfg.FlowTimeout)
 	return &Chat{
 		table:       cfg.Table,
 		svc:         cfg.Service,
@@ -189,8 +193,8 @@ func NewChat(cfg Config) (*Chat, error) {
 		followEvery: DefaultFollowEvery,
 		pollBackoff: DefaultPollBackoff,
 		material:    cfg.Material,
-		flows:       newFlowRegistry(cfg.FlowTimeout),
-		sweepEvery:  DefaultFlowTimeout,
+		flows:       registry,
+		sweepEvery:  registry.TTL(),
 	}, nil
 }
 

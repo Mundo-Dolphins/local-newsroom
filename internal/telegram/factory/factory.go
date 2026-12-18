@@ -87,6 +87,10 @@ type Settings struct {
 	// AuditMaxRecords bounds how many conversation records are kept. Zero means
 	// the default.
 	AuditMaxRecords int
+
+	// FlowTimeout is how long a keyboard-driven run waits for its next answer
+	// (issue #254). Zero takes the chat surface's own default.
+	FlowTimeout time.Duration
 }
 
 // Configured reports whether there is a bot to listen on.
@@ -224,6 +228,13 @@ func Resolve(resolve func(name string) (string, error), f *config.File) (Setting
 			return Settings{}, fmt.Errorf("telegram.audit_retain_days: %q is not a number of days", raw)
 		}
 		s.AuditRetainDays = days
+	}
+	if raw := get(config.SettingTelegramFlowTimeoutMinutes); raw != "" {
+		minutes, err := strconv.Atoi(raw)
+		if err != nil {
+			return Settings{}, fmt.Errorf("telegram.flow_timeout_minutes: %q is not a number of minutes", raw)
+		}
+		s.FlowTimeout = time.Duration(minutes) * time.Minute
 	}
 	if raw := get(config.SettingTelegramAuditMaxRecords); raw != "" {
 		max, err := strconv.Atoi(raw)
