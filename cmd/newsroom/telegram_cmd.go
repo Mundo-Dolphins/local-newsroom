@@ -279,5 +279,9 @@ func chatMaterial(logf func(string, ...any)) (telegram.Material, func(), error) 
 	if err != nil {
 		return nil, nothing, fmt.Errorf("telegram: the imported corpus at %s could not be opened: %w", dbPath, err)
 	}
-	return store, func() { store.Close() }, nil //nolint:errcheck
+	return store, func() {
+		// #nosec G104 -- closing an archive on the way out has nothing to recover
+		// from, and the caller's cleanup runs on every path including a refused one
+		_ = store.Close()
+	}, nil
 }
