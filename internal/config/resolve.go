@@ -120,7 +120,7 @@ const SettingTelegramAuditRetainDays = "telegram.audit_retain_days"
 // record. A quarter is long enough to answer "what did this chat ask last week"
 // and short enough that a newsroom which stopped using Telegram does not keep
 // months of somebody's sentences on disk.
-const DefaultTelegramAuditRetainDays = 90
+const DefaultTelegramAuditRetainDays = "90"
 
 // SettingTelegramAuditMaxRecords bounds how many conversation records are kept.
 const SettingTelegramAuditMaxRecords = "telegram.audit_max_records"
@@ -128,7 +128,7 @@ const SettingTelegramAuditMaxRecords = "telegram.audit_max_records"
 // DefaultTelegramAuditMaxRecords bounds the conversation record. It is the
 // ceiling that holds when a group types far more than a quarter of messages a
 // day, so the record cannot grow without bound however the window is set.
-const DefaultTelegramAuditMaxRecords = 5000
+const DefaultTelegramAuditMaxRecords = "5000"
 
 // MaxTelegramAuditRetainDays is the largest retention window accepted, ten
 // years. A larger number is a config file that says "forever", which is the one
@@ -1080,6 +1080,7 @@ var Settings = []Setting{
 		// forever and holds other people's sentences.
 		Name:     SettingTelegramAuditRetainDays,
 		EnvVar:   "NEWSROOM_TELEGRAM_AUDIT_RETAIN_DAYS",
+		Default:  DefaultTelegramAuditRetainDays,
 		kind:     kindInt,
 		validate: validateIntRange(0, MaxTelegramAuditRetainDays),
 		file:     func(f File) (string, bool) { return inum(f.Telegram.AuditRetainDays) },
@@ -1090,6 +1091,7 @@ var Settings = []Setting{
 		// busy.
 		Name:     SettingTelegramAuditMaxRecords,
 		EnvVar:   "NEWSROOM_TELEGRAM_AUDIT_MAX_RECORDS",
+		Default:  DefaultTelegramAuditMaxRecords,
 		kind:     kindInt,
 		validate: validateIntRange(0, MaxTelegramAuditMaxRecords),
 		file:     func(f File) (string, bool) { return inum(f.Telegram.AuditMaxRecords) },

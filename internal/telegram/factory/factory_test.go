@@ -337,3 +337,61 @@ func TestSeconds_NamesTheSettingItCouldNotRead(t *testing.T) {
 		t.Fatalf("err = %v, want the setting named", err)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// The retention of the conversation record (issue #253)
+// ---------------------------------------------------------------------------
+
+func TestResolve_ReadsTheRetentionOfTheRecord(t *testing.T) {
+	s, err := Resolve(resolveFrom(map[string]string{
+		config.SettingNotifyEnabled:           "true",
+		config.SettingNotifyBotToken:          "token",
+		config.SettingNotifyChatID:            "555",
+		config.SettingTelegramAuditRetainDays: "14",
+		config.SettingTelegramAuditMaxRecords: "250",
+	}), &config.File{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	// The settings hand over numbers, not strings: the recorder's policy takes
+	// ints, and a surface that had to parse them again would parse them twice.
+	if s.AuditRetainDays != 14 {
+		t.Errorf("audit retain days = %d, want 14", s.AuditRetainDays)
+	}
+	if s.AuditMaxRecords != 250 {
+		t.Errorf("audit max records = %d, want 250", s.AuditMaxRecords)
+	}
+}
+
+func TestResolve_LeavesTheRetentionAtZeroWhenNothingIsSet(t *testing.T) {
+	// Zero is left at zero rather than filled in here, because the recorder owns
+	// the default: two defaults for one setting is one too many, and the one in
+	// this package could drift from the one the record is actually kept under.
+	s, err := Resolve(resolveFrom(map[string]string{}), &config.File{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if s.AuditRetainDays != 0 || s.AuditMaxRecords != 0 {
+		t.Errorf("settings = %+v, want the retention untouched", s)
+	}
+}
+
+func TestResolve_RefusesARetentionThatIsNotANumber(t *testing.T) {
+	cases := map[string]string{
+		config.SettingTelegramAuditRetainDays: "a fortnight",
+		config.SettingTelegramAuditMaxRecords: "lots",
+	}
+	for key, value := range cases {
+		t.Run(key, func(t *testing.T) {
+			_, err := Resolve(resolveFrom(map[string]string{key: value}), &config.File{})
+			if err == nil {
+				t.Fatalf("%s = %q was accepted", key, value)
+			}
+			// The refusal names the setting, because an operator with both set
+			// has to know which one is wrong.
+			if !strings.Contains(err.Error(), key) {
+				t.Errorf("err = %v, want the setting named", err)
+			}
+		})
+	}
+}
