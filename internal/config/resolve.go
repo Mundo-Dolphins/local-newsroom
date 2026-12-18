@@ -112,6 +112,35 @@ const (
 	SettingTelegramPollTimeout = "telegram.poll_timeout"
 )
 
+// SettingTelegramAuditRetainDays is how many days of the Telegram conversation
+// record are kept (issue #253).
+const SettingTelegramAuditRetainDays = "telegram.audit_retain_days"
+
+// DefaultTelegramAuditRetainDays is the retention window of the conversation
+// record. A quarter is long enough to answer "what did this chat ask last week"
+// and short enough that a newsroom which stopped using Telegram does not keep
+// months of somebody's sentences on disk.
+const DefaultTelegramAuditRetainDays = 90
+
+// SettingTelegramAuditMaxRecords bounds how many conversation records are kept.
+const SettingTelegramAuditMaxRecords = "telegram.audit_max_records"
+
+// DefaultTelegramAuditMaxRecords bounds the conversation record. It is the
+// ceiling that holds when a group types far more than a quarter of messages a
+// day, so the record cannot grow without bound however the window is set.
+const DefaultTelegramAuditMaxRecords = 5000
+
+// MaxTelegramAuditRetainDays is the largest retention window accepted, ten
+// years. A larger number is a config file that says "forever", which is the one
+// setting this feature must not have.
+const MaxTelegramAuditRetainDays = 3650
+
+// MaxTelegramAuditMaxRecords is the largest record bound accepted, one hundred
+// thousand. The record is one JSON document rewritten per update, so a bound
+// large enough to matter would make every update rewrite a file large enough to
+// notice.
+const MaxTelegramAuditMaxRecords = 100000
+
 // DefaultTelegramPollTimeout is how long the chat surface holds one update
 // request open before asking again, in seconds.
 //
@@ -1043,6 +1072,27 @@ var Settings = []Setting{
 		kind:     kindFloat,
 		validate: validateSeconds,
 		file:     func(f File) (string, bool) { return fnum(f.Telegram.PollTimeout) },
+	},
+	{
+		// SettingTelegramAuditRetainDays bounds the conversation record by age
+		// (issue #253). Zero is a real value and means "the default", not "never
+		// expire": an unbounded record of message text is a file that grows
+		// forever and holds other people's sentences.
+		Name:     SettingTelegramAuditRetainDays,
+		EnvVar:   "NEWSROOM_TELEGRAM_AUDIT_RETAIN_DAYS",
+		kind:     kindInt,
+		validate: validateIntRange(0, MaxTelegramAuditRetainDays),
+		file:     func(f File) (string, bool) { return inum(f.Telegram.AuditRetainDays) },
+	},
+	{
+		// SettingTelegramAuditMaxRecords bounds the same record by count, which
+		// is the bound that holds when the window is generous and the chat is
+		// busy.
+		Name:     SettingTelegramAuditMaxRecords,
+		EnvVar:   "NEWSROOM_TELEGRAM_AUDIT_MAX_RECORDS",
+		kind:     kindInt,
+		validate: validateIntRange(0, MaxTelegramAuditMaxRecords),
+		file:     func(f File) (string, bool) { return inum(f.Telegram.AuditMaxRecords) },
 	},
 }
 

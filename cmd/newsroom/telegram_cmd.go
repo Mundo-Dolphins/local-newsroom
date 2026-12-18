@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/telegram"
 	telegramfactory "github.com/Mundo-Dolphins/local-newsroom/internal/telegram/factory"
 )
@@ -42,6 +43,14 @@ newsroom's own default profile.
 A run starts only from an explicit command or a confirmed button. Free text is
 never a topic on its own, so a message that arrives minutes into a run costs
 nothing.
+
+Every command and every button press is recorded: which chat, which person, what
+they asked, which run it maps to and what the newsroom answered. An update that
+matches no route is recorded as unhandled rather than dropped. The record lives
+in the workspace and survives log rotation, bounded by telegram.audit_retain_days
+and telegram.audit_max_records:
+
+  newsroom telegram history [--days N] [--chat ID] [--outcome unhandled]
 
   /new <topic>            start a run on a topic
   /recipe <id> key=value  start a run on a recipe
@@ -133,12 +142,28 @@ func doTelegram(cmd *cobra.Command, _ []string) error {
 	// shutdown waits for the cycles this command owns — the same arrangement
 	// newsroom serve uses.
 	session := &tuiApp{App: a}
+
+	// The record of what this surface is asked (issue #253). It is built from the
+	// app's own store, which is the one that already carries the configured
+	// secret values as exact sanitizer values: the bot token is a configured
+	// secret, and a record that could hold one would be the newest place to
+	// leak it.
+	logf := func(format string, args ...any) { telegramLogf(cmd, format, args...) }
+	recorder, err := audit.NewRecorder(a.Store(), audit.SourceChat, logf, audit.Policy{
+		RetainDays: settings.AuditRetainDays,
+		MaxRecords: settings.AuditMaxRecords,
+	})
+	if err != nil {
+		return err
+	}
+
 	chat, err := telegram.NewChat(telegram.Config{
 		Table:     table,
 		Service:   session,
 		Publisher: newChatPublication(session),
 		Bot:       bot,
-		Logf:      func(format string, args ...any) { telegramLogf(cmd, format, args...) },
+		Logf:      logf,
+		Recorder:  recorder,
 	})
 	if err != nil {
 		return err

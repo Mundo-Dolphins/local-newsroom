@@ -27,6 +27,7 @@ package factory
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,6 +79,14 @@ type Settings struct {
 
 	// Bindings is the chat → profile table, read off the config file.
 	Bindings []telegram.Binding
+
+	// AuditRetainDays is how many days of the conversation record are kept
+	// (issue #253). Zero means the default.
+	AuditRetainDays int
+
+	// AuditMaxRecords bounds how many conversation records are kept. Zero means
+	// the default.
+	AuditMaxRecords int
 }
 
 // Configured reports whether there is a bot to listen on.
@@ -207,6 +216,21 @@ func Resolve(resolve func(name string) (string, error), f *config.File) (Setting
 			return Settings{}, fmt.Errorf("notify.callback_ttl_days: %q is not a number of hours", raw)
 		}
 		s.CallbackTTL = days * 24
+	}
+
+	if raw := get(config.SettingTelegramAuditRetainDays); raw != "" {
+		days, err := strconv.Atoi(raw)
+		if err != nil {
+			return Settings{}, fmt.Errorf("telegram.audit_retain_days: %q is not a number of days", raw)
+		}
+		s.AuditRetainDays = days
+	}
+	if raw := get(config.SettingTelegramAuditMaxRecords); raw != "" {
+		max, err := strconv.Atoi(raw)
+		if err != nil {
+			return Settings{}, fmt.Errorf("telegram.audit_max_records: %q is not a count of records", raw)
+		}
+		s.AuditMaxRecords = max
 	}
 
 	for _, b := range f.Telegram.Bindings {
