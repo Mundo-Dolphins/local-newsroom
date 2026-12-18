@@ -392,6 +392,24 @@ Nothing above needs typed prose. The first command is the only thing typed, and
 the recipe is what carries the topic: a keyboard-driven run asks `NewRunIntent`
 for `Topic: ""` because the recipe already names what the run is about.
 
+**A recipe that demands a value no keyboard can carry is refused where it is
+chosen**, not at the confirm question:
+
+```
+⛔ Your answer was understood, but the newsroom could not ask the next question:
+recipe "morning-brief" needs a value for "topic", and a keyboard has nowhere to
+type one: run /recipe morning-brief topic=…
+
+The keyboard above is still the question it was for: press it again, or Cancel.
+```
+
+A keyboard supplies no input values, so answering four questions only to be told
+a value was missing would be four questions wasted. The refusal names the
+command that can run the recipe, and the conversation is rolled back to the
+recipe question rather than parked on a step whose buttons are gone. An input of
+type `material` does not count: that is the one input the source and day
+questions fill.
+
 ### The keyboard map
 
 | where | buttons | where they lead |
