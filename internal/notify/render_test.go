@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -129,7 +130,6 @@ func TestNew_RefusesANotifierThatCannotSend(t *testing.T) {
 		want error
 	}{
 		{"no token", Config{ChatID: "1"}, ErrNoToken},
-		{"no chat", Config{BotToken: "1234:x"}, ErrNoChat},
 		{"neither", Config{}, ErrNoToken},
 		{"blank token", Config{BotToken: "   ", ChatID: "1"}, ErrNoToken},
 	}
@@ -139,6 +139,23 @@ func TestNew_RefusesANotifierThatCannotSend(t *testing.T) {
 				t.Fatalf("New() err = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestSend_RefusesAChatWithNoDestination checks the requirement moved with the
+// thing that has it.
+//
+// A notifier that only listens has no chat of its own, so New cannot refuse one
+// without making the chat surface impossible to build. The refusal therefore
+// sits on the send: a message with nowhere to go is refused here rather than by
+// Telegram, and before a request is spent on being told.
+func TestSend_RefusesAChatWithNoDestination(t *testing.T) {
+	n, err := New(Config{BotToken: "1234:x"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := n.SendTest(context.Background()); !errors.Is(err, ErrNoChat) {
+		t.Fatalf("SendTest() err = %v, want %v", err, ErrNoChat)
 	}
 }
 

@@ -217,6 +217,11 @@ type NewRunIntent struct {
 	// ("" = configured default).
 	Format string
 
+	// Language is the preferred output language ("" = configured default). It
+	// is what a chat bound to a language asks for, and it yields to a value
+	// given on the command line.
+	Language string
+
 	// SourceMode selects how sources are obtained: "auto" (search only),
 	// "explicit" (URLs only), or "supplement" (URLs plus search).
 	SourceMode string

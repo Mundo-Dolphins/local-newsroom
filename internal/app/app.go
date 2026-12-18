@@ -448,6 +448,7 @@ func (a *App) StartNewRun(ctx context.Context, intent NewRunIntent) (string, err
 		Topic:            strings.TrimSpace(intent.Topic),
 		ProfileSpec:      intent.Profile,
 		Format:           strings.TrimSpace(intent.Format),
+		Language:         strings.TrimSpace(intent.Language),
 		SourceMode:       sourceModeFromString(intent.SourceMode),
 		URLs:             intent.URLs,
 		FollowUp:         intent.FollowUp,

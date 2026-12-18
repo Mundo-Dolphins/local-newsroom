@@ -105,7 +105,21 @@ const (
 	SettingNotifyBaseURL     = "notify.base_url"
 	SettingNotifyTimeout     = "notify.timeout"
 	SettingNotifyCallbackTTL = "notify.callback_ttl_days"
+
+	// Telegram settings configure the chat surface (issue #251). The binding
+	// table itself is a list, not a scalar setting, so it is read from the
+	// parsed file and never enters the resolver's chain.
+	SettingTelegramPollTimeout = "telegram.poll_timeout"
 )
+
+// DefaultTelegramPollTimeout is how long the chat surface holds one update
+// request open before asking again, in seconds.
+//
+// Long rather than short because an idle newsroom would otherwise spend a
+// request per second on an empty answer, and Telegram rate-limits a bot that
+// does. Short enough that a proxy or a mobile connection that drops an idle
+// connection notices within the time a human waits for a reply.
+const DefaultTelegramPollTimeout = "25"
 
 // Setting classifies one configuration value: its canonical name, the
 // environment variable that supplies it, its built-in default, and the
@@ -1016,6 +1030,19 @@ var Settings = []Setting{
 		kind:     kindFloat,
 		validate: validateFloatRange(0, 30, "days"),
 		file:     func(f File) (string, bool) { return fnum(f.Notify.CallbackTTLDays) },
+	},
+	{
+		// SettingTelegramPollTimeout is how long the chat surface waits for an
+		// update before asking again. A long poll is one request held open, so
+		// it needs a bound of its own: notify.timeout is sized for a send, which
+		// is over in a second, and reusing it would make the poll time out on the
+		// very requests that are working.
+		Name:     SettingTelegramPollTimeout,
+		EnvVar:   "NEWSROOM_TELEGRAM_POLL_TIMEOUT",
+		Default:  DefaultTelegramPollTimeout,
+		kind:     kindFloat,
+		validate: validateSeconds,
+		file:     func(f File) (string, bool) { return fnum(f.Telegram.PollTimeout) },
 	},
 }
 

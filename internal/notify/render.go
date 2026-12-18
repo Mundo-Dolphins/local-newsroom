@@ -269,6 +269,10 @@ type Message struct {
 	ParseMode string
 	// Buttons are the inline buttons under the message.
 	Buttons []Button
+	// ReplyTo threads the message under another one in the same chat (0 for
+	// nothing). A chat surface uses it so an answer is visibly the answer to one
+	// question rather than to whichever was asked last.
+	ReplyTo int
 }
 
 // ParseModeHTML is the markup Telegram is told to interpret. HTML rather than

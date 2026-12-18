@@ -3,8 +3,6 @@ package notify
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"strings"
 )
@@ -25,6 +23,17 @@ type sendMessageBody struct {
 	Text        string          `json:"text"`
 	ParseMode   string          `json:"parse_mode,omitempty"`
 	ReplyMarkup *inlineKeyboard `json:"reply_markup,omitempty"`
+	ReplyTo     *replyTo        `json:"reply_parameters,omitempty"`
+}
+
+// replyTo threads a message under the one it answers.
+//
+// In a chat where several people ask questions, an answer that is not threaded
+// reads as an answer to whichever question was asked last. Threading is how the
+// conversation stays readable; it is optional, so a pushed message with nothing
+// to answer carries no such field.
+type replyTo struct {
+	MessageID int `json:"message_id"`
 }
 
 // inlineKeyboard is the button layout under a message.
@@ -45,20 +54,14 @@ type inlineButton struct {
 // marshalSendMessage renders one message for the wire.
 func marshalSendMessage(m Message) (string, error) {
 	body := sendMessageBody{ChatID: m.ChatID, Text: m.Text, ParseMode: m.ParseMode}
-	if len(m.Buttons) > 0 {
-		rows := make([][]inlineButton, 0, len(m.Buttons))
-		for _, b := range m.Buttons {
-			if strings.TrimSpace(b.Token) == "" {
-				// A button with no token cannot be verified when pressed. It is
-				// dropped rather than sent as a button that will be refused.
-				continue
-			}
-			rows = append(rows, []inlineButton{{Text: b.Label, CallbackData: b.Token}})
-		}
-		if len(rows) > 0 {
-			body.ReplyMarkup = &inlineKeyboard{InlineKeyboard: rows}
-		}
+	if m.ReplyTo > 0 {
+		body.ReplyTo = &replyTo{MessageID: m.ReplyTo}
 	}
+	markup, err := marshalKeyboard(m.Buttons)
+	if err != nil {
+		return "", err
+	}
+	body.ReplyMarkup = markup
 	data, err := json.Marshal(body)
 	if err != nil {
 		return "", fmt.Errorf("notify: rendering the message: %w", err)
@@ -66,54 +69,28 @@ func marshalSendMessage(m Message) (string, error) {
 	return string(data), nil
 }
 
-// sendResult is the Bot API envelope.
-type sendResult struct {
-	OK          bool   `json:"ok"`
-	Description string `json:"description"`
-	Result      struct {
-		MessageID int `json:"message_id"`
-	} `json:"result"`
-}
-
-// sendOutcome is what the caller needs from a send.
-type sendOutcome struct {
-	// MessageID is Telegram's ID for the message.
-	MessageID string
-}
-
-// decodeSendResponse reads one Bot API reply.
-func decodeSendResponse(resp *http.Response) (sendOutcome, error) {
-	var out sendOutcome
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		// A retryable failure says so in the only words that matter: it is not
-		// a configuration problem, so no hint about the token or the chat is
-		// offered.
-		return out, fmt.Errorf("notify: the bot api answered %s", resp.Status)
+// marshalKeyboard renders the buttons under a message, or nil when there are
+// none worth sending.
+//
+// A button with no token cannot be verified when pressed, so it is dropped
+// rather than sent as a button that will be refused. When every button is
+// dropped the message goes out without markup: a message with an empty keyboard
+// is a message with a blank strip under it, which reads as a rendering fault.
+func marshalKeyboard(buttons []Button) (*inlineKeyboard, error) {
+	if len(buttons) == 0 {
+		return nil, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return out, fmt.Errorf("notify: reading the bot api response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		return out, fmt.Errorf("notify: the bot api answered %s: %s",
-			resp.Status, strings.TrimSpace(truncate(string(body), maxErrorBodyBytes)))
-	}
-	var env sendResult
-	if err := json.Unmarshal(body, &env); err != nil {
-		return out, fmt.Errorf("notify: the bot api answered something that is not JSON")
-	}
-	if !env.OK {
-		// The description is Telegram's own words about the credential or the
-		// chat. It is reported, but never with the request URL: the URL is the
-		// only place the bot token appears.
-		desc := strings.TrimSpace(env.Description)
-		if desc == "" {
-			desc = "the bot api refused the message"
+	rows := make([][]inlineButton, 0, len(buttons))
+	for _, b := range buttons {
+		if strings.TrimSpace(b.Token) == "" {
+			continue
 		}
-		return out, fmt.Errorf("notify: the bot api refused the message: %s", desc)
+		rows = append(rows, []inlineButton{{Text: b.Label, CallbackData: b.Token}})
 	}
-	out.MessageID = fmt.Sprintf("%d", env.Result.MessageID)
-	return out, nil
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return &inlineKeyboard{InlineKeyboard: rows}, nil
 }
 
 // parseBaseURL validates the Bot API root.
@@ -140,17 +117,23 @@ func parseBaseURL(raw string) (string, error) {
 // redactURL strips the bot token out of an error that may carry a request URL.
 //
 // A net/http error wraps the URL it failed on, and this package's URL is
-// /bot<token>/sendMessage. Reporting the error unwrapped would put the
-// credential in a log line, which is the one thing this package must never do.
+// /bot<token>/<method>. Reporting the error unwrapped would put the credential
+// in a log line, which is the one thing this package must never do.
+//
+// The token is the path segment between /bot and the next slash, so the
+// redaction does not need to know which method failed: scrubbing by method name
+// would leave a token in place for every method except the one it names.
 func redactURL(err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := err.Error()
-	for _, marker := range []string{"/bot", "sendMessage"} {
-		if i := strings.Index(msg, marker); i >= 0 {
-			msg = msg[:i] + "/bot<redacted>/sendMessage"
-			break
+	if i := strings.Index(msg, "/bot"); i >= 0 {
+		if j := strings.Index(msg[i+len("/bot"):], "/"); j >= 0 {
+			end := i + len("/bot") + j
+			msg = msg[:i] + "/bot<redacted>" + msg[end:]
+		} else {
+			msg = msg[:i] + "/bot<redacted>"
 		}
 	}
 	// The message is rewritten, the cause is kept. A caller that asks whether a

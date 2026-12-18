@@ -42,6 +42,13 @@ type Intent struct {
 	// the configured default.
 	Format string
 
+	// Language is the preferred output language for this run, as an RFC 5646
+	// tag. It is the statement of a *place* the run was asked from rather than
+	// of the run itself — a Telegram chat bound to a language, say — so it
+	// wins over the newsroom's defaults.language and loses to a value given on
+	// the command line. Empty uses whatever the chain resolved.
+	Language string
+
 	// SourceMode is how sources are obtained. It may be left empty for a
 	// new run to let PlanRun derive it from the URLs and the search
 	// configuration (the historical CLI behavior).
@@ -265,6 +272,21 @@ func planNew(ctx context.Context, r *runResolved, intent Intent, cfg *config.Con
 	preset, publication, err := resolveEditorial(r)
 	if err != nil {
 		return nil, err
+	}
+
+	// A run asked for from a place that has a language of its own writes in that
+	// language: a Telegram chat bound to Spanish writes in Spanish even where the
+	// newsroom's defaults.language says otherwise (issue #251).
+	//
+	// It sits below the publication preset, because the preset is the author
+	// layer's declaration of what this publication writes in and a binding only
+	// describes where the request arrived. It also only applies where nothing
+	// above it set a language: a flag, an environment variable or the config
+	// file all name a language the operator chose.
+	if lang := strings.TrimSpace(intent.Language); lang != "" &&
+		(r.languageSource == "default" || r.languageSource == "unset") {
+		r.language = lang
+		r.languageSource = "chat binding"
 	}
 
 	// --- Editorial profile ----------------------------------------------
@@ -832,6 +854,9 @@ func resolveEditorial(r *runResolved) (*editorial.Preset, *run.Publication, erro
 	}
 	if preset.Language != "" && (r.languageSource == "default" || r.languageSource == "unset") {
 		r.language = preset.Language
+		// Recorded, because a run whose language came from the bundle and a run
+		// whose language the operator configured are not the same fact to report.
+		r.languageSource = "publication preset"
 	}
 	if preset.Renderer != "" && (r.formatSource == "default" || r.formatSource == "unset") {
 		r.format = preset.Renderer
@@ -880,6 +905,9 @@ func resumePublication(m *run.Manifest, r *runResolved) (*editorial.Preset, erro
 	}
 	if preset.Language != "" && (r.languageSource == "default" || r.languageSource == "unset") {
 		r.language = preset.Language
+		// Recorded, because a run whose language came from the bundle and a run
+		// whose language the operator configured are not the same fact to report.
+		r.languageSource = "publication preset"
 	}
 	if preset.Renderer != "" && (r.formatSource == "default" || r.formatSource == "unset") {
 		r.format = preset.Renderer

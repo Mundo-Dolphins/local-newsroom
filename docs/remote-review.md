@@ -8,6 +8,11 @@ the operator is often not on that LAN. This is the surface that closes that
 gap: one message per finished run, with buttons that drive the API endpoints
 that already existed.
 
+The other half is the chat surface, which asks the newsroom for a run instead of
+reviewing one: [`docs/telegram-chat.md`](telegram-chat.md). It shares this
+surface's bot credential, its `notify.enabled` switch and the rule that the
+newsroom never publishes.
+
 > **The newsroom does not publish.**
 >
 > The review surface approves nothing and posts nothing. Approval marks a run

@@ -126,6 +126,152 @@ type File struct {
 	// Notify configures the Telegram review surface that reports a finished
 	// run and answers its buttons (issue #250). It is off when unset.
 	Notify NotifySection `yaml:"notify"`
+	// Telegram configures the chat surface: which chats may ask the newsroom
+	// for a run, and under which profile (issue #251). It is off when unset.
+	Telegram TelegramSection `yaml:"telegram"`
+}
+
+// TelegramSection configures the Telegram chat surface (issue #251).
+//
+// # Why a list of bindings and not one chat
+//
+// The review surface of issue #250 has exactly one destination: the chat the
+// operator configured. A chat surface has as many destinations as it has
+// people who may ask for a run, and each of them must be confined to one
+// profile. So the configuration is a table: one row per chat, each row naming
+// the profile that chat drives.
+//
+// The list doubles as the switch. There is no `enabled` key, because an empty
+// list already means "no chat may ask" and a second switch would be a second
+// thing that could be on while the other was off — a newsroom answering a chat
+// nobody bound, or a table of bindings that is silently ignored.
+//
+// # Why the credential is not here
+//
+// The bot token lives in the notify section (notify.bot_token). There is one
+// bot and one token; a second copy of the credential in a second section would
+// be a second thing to leak and would let the two surfaces drift onto two
+// different bots without anyone noticing. A newsroom that genuinely wants two
+// bots configures two newsrooms.
+type TelegramSection struct {
+	// Bindings is the chat → profile table. An empty list means the chat
+	// surface is off: every chat is refused, and the refusal says what it
+	// would need.
+	Bindings []TelegramBinding `yaml:"bindings"`
+
+	// PollTimeout is how long the newsroom waits for an update before asking
+	// again, in seconds. A long poll is one request that stays open, so it
+	// needs its own bound: the notify timeout is sized for a send, which is
+	// over in a second.
+	PollTimeout *float64 `yaml:"poll_timeout"`
+}
+
+// TelegramBinding is one row of the chat → profile table.
+type TelegramBinding struct {
+	// ChatID is the Telegram chat this row serves. It is a routing key, not a
+	// credential, and is written literally: an operator with four chats should
+	// not need four environment variables to say who may talk to the bot.
+	ChatID string `yaml:"chat_id"`
+
+	// UserID narrows the row to one person when several people share a chat.
+	// A group of ten with one binding would otherwise let any of the ten start
+	// runs as that profile; with a user id, only that person's messages match.
+	// "" means the whole chat matches.
+	UserID string `yaml:"user_id"`
+
+	// Profile is the profile spec every run from this chat carries. It is the
+	// whole point of the row: the voice, the curated examples and the recipes
+	// come from this profile and from no other.
+	Profile string `yaml:"profile"`
+
+	// DefaultRecipe is the recipe used when the chat does not name one.
+	DefaultRecipe string `yaml:"default_recipe"`
+
+	// DefaultFormat is the output format used when neither the binding nor
+	// the chat names one: "article", "thread" or "hybrid".
+	DefaultFormat string `yaml:"default_format"`
+
+	// Language is the output language for runs from this chat. It is used where
+	// nothing else named one: defaults.language, an explicit --language, or the
+	// publication preset's own language all outrank it. Empty means
+	// the newsroom-wide default.
+	Language string `yaml:"language"`
+}
+
+// Validate checks the structural rules of the binding table that a per-setting
+// validator cannot express.
+//
+// The rules are about ambiguity. A chat that resolves to two profiles is a
+// chat whose runs depend on the order of a list, and a row with no profile is
+// a row that would start a run under whatever the newsroom's default happens
+// to be — which is exactly the isolation this surface exists to prevent.
+func (s TelegramSection) Validate() error {
+	var errs []error
+
+	// key is the identity of a row. Most rows are identified by the chat alone;
+	// a row that narrows to a person is identified by chat and person together,
+	// so the same chat may carry several rows without becoming ambiguous.
+	type key struct{ chat, user string }
+	seen := make(map[key]int, len(s.Bindings))
+
+	for i, b := range s.Bindings {
+		where := fmt.Sprintf("telegram.bindings[%d]", i)
+
+		if strings.TrimSpace(b.ChatID) == "" {
+			errs = append(errs, fmt.Errorf("%s: chat_id is required; a binding without one matches no chat and could not be reached", where))
+			continue
+		}
+		if strings.TrimSpace(b.Profile) == "" {
+			errs = append(errs, fmt.Errorf("%s: profile is required; a chat bound to no profile would run under the newsroom default", where))
+			continue
+		}
+		if f := strings.TrimSpace(b.DefaultFormat); f != "" && !validOutputFormat(f) {
+			errs = append(errs, fmt.Errorf("%s: default_format %q is not one of article, thread, hybrid", where, f))
+		}
+
+		k := key{chat: strings.TrimSpace(b.ChatID), user: strings.TrimSpace(b.UserID)}
+		if n, dup := seen[k]; dup {
+			errs = append(errs, fmt.Errorf("%s: repeats the binding of %s #%d; one chat and one person must resolve to exactly one profile — give the second row a user_id or remove one of them", where, describeBinding(k), n+1))
+			continue
+		}
+		seen[k] = i
+	}
+
+	// # Why there is no second pass for a chat with two rows
+	//
+	// Two rows that neither names a person are the same collision as any other:
+	// their key is the chat and the empty person, so the check above refuses them
+	// first and a pass afterwards looking for a chat with two unqualified rows
+	// can never find one.
+	//
+	// A chat with one row narrowed to a person and one row that is not is not a
+	// collision either, and not refusing it is deliberate: Resolve prefers the
+	// row narrowed to the person who asked and falls back to the chat's own row
+	// for everybody else, which is what a table that says "this chat, and this
+	// person separately" means. /profiles lists both rows and marks the one a run
+	// would use, so the operator can see what the chat resolves to.
+
+	return errors.Join(errs...)
+}
+
+// describeBinding names a binding in an error message without quoting a chat
+// id twice.
+func describeBinding(k struct{ chat, user string }) string {
+	if k.user == "" {
+		return fmt.Sprintf("chat %s", k.chat)
+	}
+	return fmt.Sprintf("chat %s user %s", k.chat, k.user)
+}
+
+// validOutputFormat reports whether f is one of the output formats a run
+// accepts.
+func validOutputFormat(f string) bool {
+	switch f {
+	case "article", "thread", "hybrid":
+		return true
+	default:
+		return false
+	}
 }
 
 // NotifySection configures the remote review surface (issue #250).
@@ -789,8 +935,12 @@ func (f File) Validate() error {
 	}
 
 	// Structural rules that a per-setting validator cannot express: the LLM
-	// rotation is an ordered list whose entries reference each other.
+	// rotation is an ordered list whose entries reference each other, and the
+	// chat table is a list whose rows must not collide.
 	if err := f.LLM.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := f.Telegram.Validate(); err != nil {
 		errs = append(errs, err)
 	}
 

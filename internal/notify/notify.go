@@ -32,9 +32,11 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,10 +53,25 @@ type Config struct {
 	// config file, a log or a run record.
 	BotToken string
 
-	// ChatID is the chat the messages go to. It identifies a conversation, not
-	// a person, but it is still operator-private and is treated as a secret for
-	// the same reason: it is resolved from an environment reference.
+	// ChatID is the chat the messages go to when a message does not name one.
+	// It identifies a conversation, not a person, but it is still
+	// operator-private and is treated as a secret for the same reason: it is
+	// resolved from an environment reference.
+	//
+	// It is empty for a notifier that only listens. The chat surface answers
+	// whoever asked, so it has no destination of its own; the factory that
+	// builds a sending notifier still requires one, because a notification with
+	// nowhere to go is a notification nobody reads.
 	ChatID string
+
+	// PollTimeout is how long a long poll waits for an update. Zero means
+	// [DefaultPollTimeout].
+	//
+	// It is separate from Timeout because the two calls have opposite shapes:
+	// a send is over in a second, while a poll is one request that is *meant*
+	// to stay open. Sharing one bound would make the poll time out on exactly
+	// the requests that are working.
+	PollTimeout time.Duration
 
 	// Timeout bounds one Bot API call. Zero means [DefaultTimeout].
 	Timeout time.Duration
@@ -80,6 +97,14 @@ const (
 	// one host; thirty seconds is already generous and shorter is kinder to a
 	// run that is waiting to report itself.
 	DefaultTimeout = 30 * time.Second
+
+	// DefaultPollTimeout is how long a long poll waits for an update before
+	// returning empty.
+	//
+	// Long enough that an idle newsroom spends one request per half minute,
+	// short enough that a proxy or a mobile connection which drops an idle
+	// connection is noticed within the time a human waits for a reply.
+	DefaultPollTimeout = 25 * time.Second
 
 	// DefaultCallbackTTL is how long a button stays pressable.
 	//
@@ -112,21 +137,29 @@ var (
 type Notifier struct {
 	cfg    Config
 	client *http.Client
+	// pollClient is the client long polls use. It is a second client rather
+	// than a longer context on the first because http.Client.Timeout bounds the
+	// whole call, and one client cannot be sized for both a send and a poll.
+	pollClient *http.Client
 	// used records the callback tokens already taken, so a second press of the
 	// same button is refused rather than running the action twice.
 	used *callbackLog
 }
 
-// New builds a notifier. It refuses a configuration that cannot send: a
-// notifier that discovers it has no credential when the first run finishes
-// would lose the message, and the operator would learn about it from the
-// absence of a message.
+// New builds a notifier. It refuses a configuration that cannot reach
+// Telegram at all: a notifier that discovers it has no credential when the
+// first run finishes would lose the message, and the operator would learn about
+// it from the absence of a message.
+//
+// It does not refuse a missing chat. A notifier is either a sender or a
+// listener, and the two need different halves of the configuration: the review
+// surface sends to one configured chat, while the chat surface answers whichever
+// chat asked and has no destination of its own. Each side checks what it needs —
+// [Configured] and the notify factory for a sender, [Notifier.ReceiveUpdates]
+// for a listener — so the requirement sits with the thing that has it.
 func New(cfg Config) (*Notifier, error) {
 	if strings.TrimSpace(cfg.BotToken) == "" {
 		return nil, ErrNoToken
-	}
-	if strings.TrimSpace(cfg.ChatID) == "" {
-		return nil, ErrNoChat
 	}
 	// Both credentials are stored trimmed. A chat id typed with a trailing
 	// space still works, and a token compared against a signature later is
@@ -146,6 +179,9 @@ func New(cfg Config) (*Notifier, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
 	}
+	if cfg.PollTimeout <= 0 {
+		cfg.PollTimeout = DefaultPollTimeout
+	}
 	if cfg.CallbackTTL <= 0 {
 		cfg.CallbackTTL = DefaultCallbackTTL
 	}
@@ -156,7 +192,14 @@ func New(cfg Config) (*Notifier, error) {
 	if client == nil {
 		client = &http.Client{Timeout: cfg.Timeout}
 	}
-	return &Notifier{cfg: cfg, client: client, used: newCallbackLog()}, nil
+	pollClient := cfg.HTTP
+	if pollClient == nil {
+		// The slack is what keeps an idle poll from reporting a failure on a
+		// request that is working: Telegram answers when the wait expires, so a
+		// client that times out at the wait races the answer.
+		pollClient = &http.Client{Timeout: cfg.PollTimeout + pollSlack}
+	}
+	return &Notifier{cfg: cfg, client: client, pollClient: pollClient, used: newCallbackLog()}, nil
 }
 
 // Configured reports whether a notifier could send. It is the question the
@@ -199,30 +242,27 @@ func (n *Notifier) send(ctx context.Context, msg Message) (string, error) {
 	if msg.ChatID == "" {
 		msg.ChatID = n.cfg.ChatID
 	}
+	if msg.ChatID == "" {
+		// A message with nowhere to go. Refused here rather than by Telegram:
+		// the newsroom would otherwise spend a request to be told, and the
+		// operator would read the refusal as a Telegram problem.
+		return "", ErrNoChat
+	}
 	body, err := marshalSendMessage(msg)
 	if err != nil {
 		return "", err
 	}
-	url := fmt.Sprintf("%s/bot%s/sendMessage", n.cfg.BaseURL, n.cfg.BotToken)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
-	if err != nil {
-		return "", fmt.Errorf("notify: building the request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := n.client.Do(req)
-	if err != nil {
-		// The error is reported without the URL: the URL carries the bot token,
-		// and an http client error wraps the request URL.
-		return "", fmt.Errorf("notify: sending the message: %w", redactURL(err))
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	out, err := decodeSendResponse(resp)
+	raw, err := n.call(ctx, n.client, "sendMessage", json.RawMessage(body))
 	if err != nil {
 		return "", err
 	}
-	return out.MessageID, nil
+	var sent struct {
+		MessageID int `json:"message_id"`
+	}
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		return "", fmt.Errorf("notify: reading the sent message: %w", err)
+	}
+	return strconv.Itoa(sent.MessageID), nil
 }
 
 // issueButtons signs the buttons for one run.

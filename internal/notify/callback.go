@@ -155,6 +155,20 @@ func (n *Notifier) Answer(cb Callback, err error) string {
 		case ReasonStale:
 			return "⌛ This button has expired. Open the run to see its current state."
 		default:
+			// # Why the reason comes before the button here
+			//
+			// A press the newsroom could not read carries no action at all: the
+			// caller has nothing to hand over but the refusal. Naming the button
+			// would leave "refused:" with nothing after it, which tells the
+			// operator that something happened and not what. CallbackError.Message
+			// is written for exactly this — the refusal in the operator's own
+			// language — so it is what gets said.
+			var ce *CallbackError
+			if errors.As(err, &ce) && strings.TrimSpace(ce.Message) != "" {
+				return "⚠️ " + escapeHTML(ce.Message)
+			}
+			// A press that verified and was then refused does carry an action, and
+			// naming it is more use than repeating the reason.
 			return "⚠️ This button was refused: " + escapeHTML(cb.ActionLabel())
 		}
 	}
