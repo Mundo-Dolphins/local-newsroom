@@ -1,8 +1,10 @@
 package telegram
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 )
@@ -15,16 +17,21 @@ func TestClampReply_LeavesAReplyThatFits(t *testing.T) {
 
 func TestClampReply_CutsOnARuneBoundary(t *testing.T) {
 	// A cut inside a multi-byte character would send a message Telegram has to
-	// reject, and the operator would see nothing at all.
-	long := strings.Repeat("á", maxReplyRunes+50)
+	// reject, and the operator would see nothing at all. The characters are
+	// three bytes wide and the bound is not a multiple of three, so a cut
+	// counted in bytes lands inside one of them.
+	long := strings.Repeat("日", maxReplyRunes+50)
 	got := clampReply(long)
 	if len(got) <= maxReplyRunes {
 		t.Errorf("clampReply left %d bytes, want the bound respected", len(got))
 	}
+	if !utf8.ValidString(got) {
+		t.Error("clampReply cut a character in half")
+	}
 	// A cut inside a character leaves the replacement rune, and Telegram
 	// rejects a message with one where the operator would see a gap.
 	if strings.Contains(got, "\ufffd") {
-		t.Error("clampReply cut a character in half")
+		t.Error("clampReply replaced half a character with the replacement rune")
 	}
 	if !strings.HasSuffix(got, "… (truncated)") {
 		t.Errorf("clampReply = %q, want it to say it was cut", got[maxReplyRunes:])
@@ -322,5 +329,27 @@ func TestTruncate_CutsOnARuneBoundary(t *testing.T) {
 	got := truncate(strings.Repeat("á", 10), 3)
 	if got != "ááá…" {
 		t.Errorf("truncate = %q, want three whole characters and an ellipsis", got)
+	}
+}
+
+func TestRunList_ShortensAProfileWithMoreRunsThanItShows(t *testing.T) {
+	// A profile on a busy newsroom has hundreds of runs and a phone screen has
+	// a fraction of one message. Showing all of them would push the newest run
+	// off the screen the operator opened to find it — and Telegram would reject
+	// the message for being too long before that happened.
+	runs := make([]app.RunInfo, 0, maxListItems+6)
+	for i := range maxListItems + 6 {
+		runs = append(runs, app.RunInfo{
+			ID:     fmt.Sprintf("2026121%dT0930%02dZ-abcdef123456", i/10, i%10),
+			Topic:  fmt.Sprintf("the trade %d", i),
+			Status: "succeeded",
+		})
+	}
+	got := RunList(runs)
+	if n := strings.Count(got, "\n<code>"); n != maxListItems {
+		t.Errorf("RunList showed %d runs, want %d", n, maxListItems)
+	}
+	if !strings.Contains(got, fmt.Sprintf("…and %d more.", len(runs)-maxListItems)) {
+		t.Errorf("RunList = %q, want it to say how many it left out", got)
 	}
 }

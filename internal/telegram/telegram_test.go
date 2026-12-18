@@ -33,6 +33,7 @@ type fakeBot struct {
 	answered []string
 	chatID   string
 	hook     notify.Webhook
+	hookEr   error
 	verifyCB notify.Callback
 	verifyEr error
 	pollEr   error
@@ -77,7 +78,9 @@ func (f *fakeBot) Answer(cb notify.Callback, err error) string {
 	return "✅ " + string(cb.Action)
 }
 
-func (f *fakeBot) WebhookInfo(context.Context) (notify.Webhook, error) { return f.hook, nil }
+func (f *fakeBot) WebhookInfo(context.Context) (notify.Webhook, error) {
+	return f.hook, f.hookEr
+}
 
 func (f *fakeBot) ReceiveUpdates(_ context.Context, offset int64) ([]notify.Update, error) {
 	f.mu.Lock()
@@ -1253,6 +1256,69 @@ func TestRun_AFailedPollDoesNotStopTheLoop(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("logged = %v, want the failed poll recorded", logged)
+	}
+}
+
+func TestRun_RefusesWhenTheDeliveryCannotBeRead(t *testing.T) {
+	// The delivery check is what turns a silent newsroom into a refusal, and it
+	// only works if a check that could not be completed is itself a refusal.
+	// Polling anyway would leave the operator with a banner and no answers.
+	table, err := NewTable([]Binding{{ChatID: boundChat, Profile: "javi"}})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	chat, err := NewChat(Config{
+		Table:   table,
+		Service: baseService(),
+		Bot:     &fakeBot{hookEr: errors.New("404 Not Found")},
+	})
+	if err != nil {
+		t.Fatalf("NewChat: %v", err)
+	}
+	err = chat.Run(context.Background())
+	if err == nil {
+		t.Fatal("expected a delivery check that could not be read to be a refusal")
+	}
+	if !strings.Contains(err.Error(), "404 Not Found") {
+		t.Errorf("err = %v, want it to carry what the bot api said", err)
+	}
+}
+
+func TestHandle_ClipsAReplyTooLongForTelegram(t *testing.T) {
+	// Telegram rejects a message over its length limit rather than truncating
+	// it, so a run whose topic is a paste would cost the operator the whole
+	// answer. The clip happens on the way out, not in each renderer.
+	svc := baseService()
+	topic := strings.Repeat("a", maxReplyRunes+400)
+	svc.runs = []app.RunInfo{{ID: "run-1", Profile: "javi", Topic: topic, Status: "succeeded"}}
+	svc.details["run-1"] = app.RunDetail{RunInfo: svc.runs[0]}
+	chat := newChat(t, svc, &fakeBot{})
+
+	got := ask(t, chat, "/status run-1")
+	if n := len([]rune(got)); n > maxReplyRunes+len("\n… (truncated)") {
+		t.Errorf("the reply was %d characters, want it clipped to %d", n, maxReplyRunes)
+	}
+	if !strings.HasSuffix(got, "… (truncated)") {
+		t.Error("the clipped reply does not say it was clipped")
+	}
+}
+
+func TestHandle_AnApprovalSaysWhereItCameFrom(t *testing.T) {
+	// The note is the audit record. An approval that reads like it happened in
+	// the web UI is a record that points at the wrong place when somebody asks
+	// who approved the run.
+	svc := baseService()
+	svc.runs = []app.RunInfo{{ID: "run-1", Profile: "javi", Topic: "the trade", Status: "succeeded"}}
+	svc.details["run-1"] = app.RunDetail{RunInfo: svc.runs[0]}
+	chat := newChat(t, svc, &fakeBot{})
+
+	ask(t, chat, "/approve run-1")
+	if len(svcOf(chat).approved) != 1 {
+		t.Fatalf("approved = %v, want the run approved", svcOf(chat).approved)
+	}
+	note := svcOf(chat).pubNotes[0]
+	if !strings.Contains(note, "Telegram") {
+		t.Errorf("note = %q, want it to name the surface the approval came from", note)
 	}
 }
 

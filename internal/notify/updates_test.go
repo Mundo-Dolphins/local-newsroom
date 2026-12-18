@@ -246,6 +246,23 @@ func TestReceiveUpdates_RefusesAnAnswerThatIsNotAnEnvelope(t *testing.T) {
 	}
 }
 
+func TestReceiveUpdates_RefusesABatchThatIsNotAList(t *testing.T) {
+	// The envelope decode and the batch decode are different failures, and the
+	// second one is the one that means the bot api answered something the
+	// newsroom cannot read. Treating it as an empty batch would look exactly
+	// like an idle newsroom.
+	api := startBot(t, `{"ok":true,"result":{"not":"a list"}}`)
+	n := listenNotifier(t, api, 0)
+
+	updates, err := n.ReceiveUpdates(context.Background(), 0)
+	if err == nil {
+		t.Fatal("expected a result that is not a batch to be refused")
+	}
+	if len(updates) != 0 {
+		t.Errorf("updates = %v, want none", updates)
+	}
+}
+
 func TestReceiveUpdates_ReportsARetryableFailureAsRetryable(t *testing.T) {
 	// A 502 is not a configuration problem, so the operator must not be told to
 	// check the token.

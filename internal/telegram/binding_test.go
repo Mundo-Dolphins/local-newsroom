@@ -200,3 +200,41 @@ func TestBinding_DescribeNamesWhoItServes(t *testing.T) {
 		t.Errorf("describe = %q", got)
 	}
 }
+
+func TestNewTable_RefusesTwoRowsForOneChatWhenNeitherNamesAPerson(t *testing.T) {
+	// Two rows for one chat and no user id on either is a chat that resolves to
+	// two profiles, and which one a run uses would depend on the order of the
+	// table. The refusal is the whole point of the check: the operator has to be
+	// told to narrow one of them to a person.
+	_, err := NewTable([]Binding{
+		{ChatID: "100", Profile: "javi"},
+		{ChatID: "100", Profile: "sports"},
+	})
+	if !errors.Is(err, ErrAmbiguousChat) {
+		t.Fatalf("NewTable err = %v, want the ambiguity", err)
+	}
+	if !strings.Contains(err.Error(), "100") {
+		t.Errorf("err = %v, want it to name the chat", err)
+	}
+}
+
+func TestNewTable_PutsTheRowsNarrowedToAPersonFirst(t *testing.T) {
+	// /profiles lists a chat's rows in the order the table holds them, so the
+	// row a run from that chat would use has to come first: an operator reading
+	// a list where the row that matters is second reads the first one.
+	table, err := NewTable([]Binding{
+		{ChatID: "100", Profile: "javi"},
+		{ChatID: "100", UserID: "42", Profile: "sports"},
+		{ChatID: "200", Profile: "ops"},
+	})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	rows := table.Rows()
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+	if !rows[0].Scoped() {
+		t.Errorf("rows[0] = %v, want the row narrowed to a person first", rows[0])
+	}
+}
