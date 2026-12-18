@@ -633,10 +633,17 @@ func TestASourceListLongerThanOneMessageIsCut(t *testing.T) {
 		t.Fatalf("press sources: %v", err)
 	}
 	got := botOf(chat).lastText(t)
-	if n := len([]rune(got)); n > maxArtifactBytes+len(SourcesHeading)+200 {
-		t.Errorf("the sources answer is %d runes, over the bound of %d", n, maxArtifactBytes)
+	if n := len([]rune(got)); n > 3500 {
+		t.Errorf("the sources answer is %d runes, over the message bound of 3500", n)
 	}
 	if !strings.Contains(got, "elpais.com") {
 		t.Errorf("the cut answer does not begin with the sources: %q", got[:min(80, len(got))])
+	}
+	// The markup survives the cut, which is the point of bounding the artifact
+	// rather than the message: the answer is cut inside the artifact and still
+	// closes its own block, where a clamp over the whole string would cut the
+	// markup off and leave an unterminated <pre> on the operator's screen.
+	if !strings.HasSuffix(strings.TrimSpace(got), "</pre>") {
+		t.Errorf("the cut answer does not close its markup: %q", got[max(0, len(got)-40):])
 	}
 }
