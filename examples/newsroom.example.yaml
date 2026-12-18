@@ -362,3 +362,35 @@ defaults:
 #   base_url: https://api.telegram.org   # or: NEWSROOM_NOTIFY_BASE_URL
 #   timeout: 15                      # seconds, 0..86400; or: NEWSROOM_NOTIFY_TIMEOUT
 #   callback_ttl_days: 2             # days, 0..30; or: NEWSROOM_NOTIFY_CALLBACK_TTL_DAYS
+# ---------------------------------------------------------------------------
+# telegram: — the chat surface (issue #251). Ask the newsroom for a run from
+# Telegram: /new <topic>, /recipe <id>, /follow, /approve. It is the other half
+# of the review surface above and shares its bot credential and its switch:
+# notify.enabled turns both on, because one newsroom has one bot.
+#
+# Each chat is bound to ONE profile, and that single fact is the whole isolation
+# contract — a chat bound to an author layer cannot reach another layer's voice,
+# curated examples or recipes, because the newsroom never asks for them. A chat
+# with no row is refused and told what it would need, never defaulted.
+#
+# A run starts only from /new, /recipe or a confirmed button. Free text is never
+# a topic on its own: a message typed minutes into a run must not spend ten
+# minutes of model time by accident.
+#
+# The table is NOT a resolvable setting — a list has no name to resolve, no
+# environment variable and no default — so it does not appear in `config show`.
+#
+#   newsroom telegram --dry-run   answer every bound chat once, start nothing
+#   newsroom telegram             listen; the newsroom keeps receiving updates
+# ---------------------------------------------------------------------------
+# telegram:
+#   poll_timeout: 25                # seconds the poll is held open, 0..86400; or: NEWSROOM_TELEGRAM_POLL_TIMEOUT
+#   bindings:
+#     - chat_id: "191239431"        # a routing key, so a literal — not a secret
+#       profile: mundodolphins      # the profile a run from this chat uses
+#       default_format: article     # article, thread or hybrid
+#     - chat_id: "-1001234567890"   # a group several people share
+#       user_id: "191239431"        # narrows this row to one person in it
+#       profile: javi
+#       default_recipe: week-review
+#       language: es                # used where nothing else named one

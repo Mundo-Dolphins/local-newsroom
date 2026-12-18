@@ -23,6 +23,7 @@ v0.10 search provider evaluation (which services are worth supporting): [`docs/s
 v0.10 LLM provider rotation (ordering, fall-back, parking, provenance): [`docs/llm-providers.md`](docs/llm-providers.md)
 Deterministic fact checking (what is checked, what is deliberately not, and why): [`docs/factcheck.md`](docs/factcheck.md)
 v0.10 remote review over Telegram (message, buttons, callback tokens): [`docs/remote-review.md`](docs/remote-review.md)
+v0.10 asking the newsroom for a run from Telegram (`telegram.bindings`, `--dry-run`): [`docs/telegram-chat.md`](docs/telegram-chat.md)
 
 > **The newsroom does not publish.** The review surface approves nothing and posts
 > nothing. Approving a run marks it approved, and another service reads the approved
