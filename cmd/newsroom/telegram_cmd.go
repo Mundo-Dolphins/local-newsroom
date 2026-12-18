@@ -31,7 +31,8 @@ The newsroom listens for messages from the chats bound in the configuration
 and answers them: ask for an article or a thread, read a run's state, follow
 it while it runs, approve or reject it, retry a stage, cancel it.
 
-  newsroom telegram    Listen for bound chats until interrupted
+  newsroom telegram              Listen for bound chats until interrupted
+  newsroom telegram --dry-run    Answer each bound chat once and list the table
 
 A chat resolves to one profile, so the voice, the curated examples and the
 recipes a run uses are the ones that author layer wrote. A chat with no row is
@@ -86,12 +87,14 @@ var tgFlags telegramFlags
 type telegramFlags struct {
 	workspace string
 	root      string
+	dryRun    bool
 }
 
 func init() {
 	f := telegramCmd.Flags()
 	f.StringVar(&tgFlags.workspace, "workspace", "default", "workspace name the runs started from a chat belong to")
 	f.StringVar(&tgFlags.root, "workspace-root", ".newsroom", "workspace root directory")
+	f.BoolVar(&tgFlags.dryRun, "dry-run", false, "answer one message per bound chat and list the bindings, without listening or starting a run")
 	rootCmd.AddCommand(telegramCmd)
 }
 
@@ -111,6 +114,10 @@ func doTelegram(cmd *cobra.Command, _ []string) error {
 		// Refused before the banner is printed: "listening for 0 bound chats" is
 		// true, and reading it as a running newsroom is exactly wrong.
 		return fmt.Errorf("telegram: %s", settings.Hint())
+	}
+
+	if tgFlags.dryRun {
+		return dryRunTelegram(cmd, bot, table)
 	}
 
 	a, err := app.New(app.Options{
@@ -153,6 +160,38 @@ func doTelegram(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	_, _ = fmt.Fprintln(out, "newsroom telegram: stopped")
+	return nil
+}
+
+// dryRunTelegram answers every bound chat once and lists the table.
+//
+// It exists so the wiring can be checked without a workspace, a profile tree or
+// a run: the credential is used, each chat id is proven reachable, and the row
+// the newsroom read for each chat is printed. Nothing here listens, so the
+// surface that is already running keeps receiving the bot's updates.
+func dryRunTelegram(cmd *cobra.Command, bot telegram.Bot, table *telegram.Table) error {
+	out := cmd.OutOrStdout()
+	ctx := cmd.Context()
+	rows := table.Rows()
+	sent := 0
+	var failed []string
+	for _, row := range rows {
+		if _, err := bot.SendText(ctx, row.ChatID, telegram.DryRun(row), 0); err != nil {
+			// One unreachable chat is reported and the rest are still tried: an
+			// operator fixing a table wants to know about every bad row at once.
+			telegramLogf(cmd, "telegram: %s could not be reached: %v", row.Describe(), err)
+			failed = append(failed, row.Describe())
+			continue
+		}
+		sent++
+		_, _ = fmt.Fprintf(out, "sent to %s (profile %s)\n", row.Describe(), row.Profile)
+	}
+	if len(failed) > 0 {
+		// The dry run exists to prove the wiring, so a table the newsroom could
+		// not reach is a failed check rather than a quiet success.
+		return fmt.Errorf("telegram: %d of %d bound chat(s) could not be reached", len(failed), len(rows))
+	}
+	_, _ = fmt.Fprintf(out, "newsroom telegram --dry-run: %d message(s) sent, no run started\n", sent)
 	return nil
 }
 

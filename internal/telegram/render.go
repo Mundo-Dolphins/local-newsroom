@@ -50,6 +50,32 @@ func Help() string {
 	return b.String()
 }
 
+// DryRun is what newsroom telegram --dry-run answers a bound chat.
+//
+// It is the message an operator sends themselves to check the wiring: that the
+// credential works, that this chat id is one the newsroom can reach, and what
+// the surface would answer. It says nothing about a run because a dry run
+// starts none, and it repeats the binding the newsroom read so a row that binds
+// the wrong profile is visible before a run is ever started from it.
+func DryRun(row Binding) string {
+	var b strings.Builder
+	b.WriteString("<b>This chat is bound.</b>\n\n")
+	fmt.Fprintf(&b, "Profile: <code>%s</code>\n", escapeHTML(row.Profile))
+	if row.DefaultRecipe != "" {
+		fmt.Fprintf(&b, "Default recipe: <code>%s</code>\n", escapeHTML(row.DefaultRecipe))
+	}
+	if row.DefaultFormat != "" {
+		fmt.Fprintf(&b, "Default format: <code>%s</code>\n", escapeHTML(row.DefaultFormat))
+	}
+	if row.Language != "" {
+		fmt.Fprintf(&b, "Language: <code>%s</code>\n", escapeHTML(row.Language))
+	}
+	b.WriteString("\n")
+	b.WriteString(Help())
+	b.WriteString("\n\nNo run was started by this message.")
+	return b.String()
+}
+
 // UnboundChat is the refusal for a chat the table does not know.
 func UnboundChat() string {
 	return "This chat is not bound to a profile, so it cannot start a run.\n\n" +

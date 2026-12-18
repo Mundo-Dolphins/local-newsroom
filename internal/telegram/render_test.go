@@ -332,6 +332,33 @@ func TestTruncate_CutsOnARuneBoundary(t *testing.T) {
 	}
 }
 
+func TestDryRun_SaysWhatIsBoundAndStartsNothing(t *testing.T) {
+	// The dry run is how an operator checks the wiring, so it has to show the
+	// row the newsroom read: a row that binds the wrong profile is the mistake
+	// worth catching before a run is started from it.
+	got := DryRun(Binding{
+		ChatID:        "100",
+		UserID:        "42",
+		Profile:       "mundodolphins",
+		DefaultRecipe: "week-review",
+		DefaultFormat: "thread",
+		Language:      "es",
+	})
+	for _, want := range []string{"mundodolphins", "week-review", "thread", "es", "/new", "No run was started"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("DryRun() = %q, want it to contain %q", got, want)
+		}
+	}
+	// A row with no defaults says nothing about them rather than printing an
+	// empty value the operator would read as a setting.
+	bare := DryRun(Binding{ChatID: "100", Profile: "javi"})
+	for _, unwanted := range []string{"Default recipe", "Default format", "Language"} {
+		if strings.Contains(bare, unwanted) {
+			t.Errorf("DryRun() = %q, want no line for %q", bare, unwanted)
+		}
+	}
+}
+
 func TestRunList_ShortensAProfileWithMoreRunsThanItShows(t *testing.T) {
 	// A profile on a busy newsroom has hundreds of runs and a phone screen has
 	// a fraction of one message. Showing all of them would push the newest run

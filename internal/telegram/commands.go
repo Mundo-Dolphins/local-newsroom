@@ -70,7 +70,12 @@ func (c *Chat) startRun(ctx context.Context, t thread, b Binding, topic, recipeI
 		Topic:   topic,
 		Profile: b.Profile,
 		Format:  format,
-		Recipe:  recipeID,
+		// The chat's own language, so a chat bound to Spanish writes in Spanish
+		// even where the newsroom's defaults.language says otherwise. The plan
+		// gives the publication preset the last word: the preset is the author
+		// layer's declaration of what this publication writes in.
+		Language: b.Language,
+		Recipe:   recipeID,
 	}
 	if recipeID == "" {
 		recipeID = b.DefaultRecipe

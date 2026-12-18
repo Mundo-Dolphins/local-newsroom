@@ -388,6 +388,100 @@ func planUnitWriterRequestedType(messages []planUnitChatMessage) string {
 // TestPlanRunPresetLanguageInWriterPrompt is the plan-level twin of the
 // preset tests: it drives planRun directly and inspects the writer prompt
 // the plan builds, asserting the preset's language reaches the LLM prompt.
+func TestPlanRunLanguageOfThePlaceTheRunWasAskedFrom(t *testing.T) {
+	// A Telegram chat bound to a language asks for runs in that language
+	// (issue #251). The binding describes where the request arrived, so it sits
+	// below the command line and below the publication preset and above
+	// whatever the configuration fell back to.
+	cases := []struct {
+		name   string
+		file   string
+		flag   string
+		intent string
+		want   string
+	}{
+		// The binding is used where nothing named a language. A flag, an
+		// environment variable or defaults.language in the config file all name
+		// one, and all outrank it.
+		{"the binding fills an unnamed language", "", "", "es", "es"},
+		{"defaults.language names one, so the binding stands down", "defaults:\n  language: en\n", "", "es", "en"},
+		{"a flag names one", "", "fr", "es", "fr"},
+		{"nothing asked and nothing configured", "", "", "", "en"},
+	}
+	srv, _ := newPlanUnitLLMServer(t)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.New(nil, "")
+			if tc.file != "" {
+				f, err := config.LoadBytes([]byte(tc.file), "test")
+				if err != nil {
+					t.Fatalf("LoadBytes: %v", err)
+				}
+				cfg = config.New(f, "test")
+			}
+			cfg.Env = func(string) (string, bool) { return "", false }
+
+			ovs := map[string]config.Override{
+				config.SettingLLMBaseURL: config.Override{Value: srv.URL, Changed: true},
+				config.SettingLLMModel:   config.Override{Value: "unit-model", Changed: true},
+				config.SettingLLMAPIKey:  config.Override{Value: "unit-key", Changed: true},
+			}
+			if tc.flag != "" {
+				ovs[config.SettingDefaultsLanguage] = config.Override{Value: tc.flag, Changed: true}
+			}
+
+			plan, err := PlanRun(context.Background(), cfg, Intent{
+				Topic:    "language precedence",
+				URLs:     []string{"https://example.com/a"},
+				Language: tc.intent,
+				Workspace: run.Workspace{
+					Name: "default",
+					Path: t.TempDir(),
+				},
+			}, ovs)
+			if err != nil {
+				t.Fatalf("PlanRun: %v", err)
+			}
+			got, _ := plan.Manifest.Config.Get(orchestrator.SettingRunLanguage)
+			if got != tc.want {
+				t.Errorf("run.language = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlanRunAPublicationWritesInItsOwnLanguageNotTheChatS(t *testing.T) {
+	// The preset is the author layer's declaration of what this publication
+	// writes in; a chat binding only describes where the request arrived. A chat
+	// that asked for English must not produce an English mundodolphins run.
+	srv, _ := newPlanUnitLLMServer(t)
+	bundle := planUnitBundle(t)
+	root := t.TempDir()
+
+	plan, err := PlanRun(context.Background(), config.New(nil, ""), Intent{
+		Topic:    "publication language",
+		URLs:     []string{"https://example.com/a"},
+		Language: "en",
+		Workspace: run.Workspace{
+			Name: "default",
+			Path: root,
+		},
+	}, map[string]config.Override{
+		config.SettingLLMBaseURL:           config.Override{Value: srv.URL, Changed: true},
+		config.SettingLLMModel:             config.Override{Value: "unit-model", Changed: true},
+		config.SettingLLMAPIKey:            config.Override{Value: "unit-key", Changed: true},
+		config.SettingEditorialBundle:      config.Override{Value: bundle, Changed: true},
+		config.SettingEditorialPublication: config.Override{Value: "mundodolphins", Changed: true},
+	})
+	if err != nil {
+		t.Fatalf("PlanRun: %v", err)
+	}
+	if v, _ := plan.Manifest.Config.Get(orchestrator.SettingRunLanguage); v != "es" {
+		t.Errorf("run.language = %q, want es (the publication preset)", v)
+	}
+}
+
 func TestPlanRunPresetLanguageInWriterPrompt(t *testing.T) {
 	cfg := config.New(nil, "")
 

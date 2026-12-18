@@ -1303,6 +1303,32 @@ func TestHandle_ClipsAReplyTooLongForTelegram(t *testing.T) {
 	}
 }
 
+func TestHandle_ARunFromAChatCarriesThatChatSProfileAndLanguage(t *testing.T) {
+	// The binding is the whole isolation contract: the run a chat starts uses
+	// that chat's profile, its defaults and its language, and nothing else.
+	svc := baseService()
+	svc.details["run-1"] = app.RunDetail{RunInfo: app.RunInfo{ID: "run-1", Profile: "sports"}}
+	chat := newChat(t, svc, &fakeBot{}, Binding{ChatID: boundChat, Profile: "sports", DefaultFormat: "thread", Language: "es"})
+
+	ask(t, chat, "/new the trade in Spanish")
+	if len(svcOf(chat).started) != 1 {
+		t.Fatalf("started = %v, want one run", svcOf(chat).started)
+	}
+	got := svcOf(chat).started[0]
+	if got.Profile != "sports" {
+		t.Errorf("Profile = %q, want the bound profile", got.Profile)
+	}
+	if got.Format != "thread" {
+		t.Errorf("Format = %q, want the bound default format", got.Format)
+	}
+	if got.Language != "es" {
+		t.Errorf("Language = %q, want the bound language", got.Language)
+	}
+	if got.Topic != "the trade in Spanish" {
+		t.Errorf("Topic = %q, want the topic as typed", got.Topic)
+	}
+}
+
 func TestHandle_AnApprovalSaysWhereItCameFrom(t *testing.T) {
 	// The note is the audit record. An approval that reads like it happened in
 	// the web UI is a record that points at the wrong place when somebody asks

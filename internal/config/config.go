@@ -191,7 +191,9 @@ type TelegramBinding struct {
 	// the chat names one: "article", "thread" or "hybrid".
 	DefaultFormat string `yaml:"default_format"`
 
-	// Language is the output language for runs from this chat. Empty means
+	// Language is the output language for runs from this chat. It is used where
+	// nothing else named one: defaults.language, an explicit --language, or the
+	// publication preset's own language all outrank it. Empty means
 	// the newsroom-wide default.
 	Language string `yaml:"language"`
 }
