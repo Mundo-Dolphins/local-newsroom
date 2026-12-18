@@ -3,6 +3,7 @@ package archive
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -254,6 +255,107 @@ func TestFakeStore_ListImportedMatchesTheSQLStore(t *testing.T) {
 	}
 	if len(limited) != 1 {
 		t.Errorf("the limit was ignored: %d documents", len(limited))
+	}
+}
+
+func TestImportedDaysGroupsTheCorpusByDay(t *testing.T) {
+	// Both stores are driven with the same corpus and must agree, because the
+	// day menu is built from whichever one the newsroom happens to have.
+	seeds := []struct{ url, origin, pub string }{
+		{"https://e.com/a", "bot", "2026-12-16 08:30:00"},
+		{"https://e.com/b", "bot", "2026-12-16 22:10:00"},
+		{"https://e.com/c", "other", "2026-12-16 09:00:00"},
+		{"https://e.com/d", "bot", "2026-12-15 08:30:00"},
+		{"https://e.com/undated", "bot", ""},
+		{"https://e.com/originless", "", "2026-12-14 08:30:00"},
+	}
+
+	sqlite := sqliteImportedStore(t)
+	ctx := context.Background()
+	for _, seed := range seeds {
+		if err := sqlite.CreateDocument(ctx, importedTestDocument(seed.url, seed.origin, seed.pub), []Chunk{}); err != nil {
+			t.Fatalf("CreateDocument(%s): %v", seed.url, err)
+		}
+	}
+	fromSQL, err := sqlite.ImportedDays(ctx, 0)
+	if err != nil {
+		t.Fatalf("ImportedDays: %v", err)
+	}
+
+	fake := NewFakeStore()
+	for _, seed := range seeds {
+		if err := fake.CreateDocument(ctx, importedTestDocument(seed.url, seed.origin, seed.pub), []Chunk{}); err != nil {
+			t.Fatalf("CreateDocument(%s): %v", seed.url, err)
+		}
+	}
+	fromFake, err := fake.ImportedDays(ctx, 0)
+	if err != nil {
+		t.Fatalf("ImportedDays: %v", err)
+	}
+
+	want := []ImportedDay{
+		{Date: time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), Count: 3},
+		{Date: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), Count: 1},
+	}
+	for name, got := range map[string][]ImportedDay{"sqlite": fromSQL, "fake": fromFake} {
+		if len(got) != len(want) {
+			t.Fatalf("%s returned %v, want %v", name, got, want)
+		}
+		for i := range want {
+			if !got[i].Date.Equal(want[i].Date) || got[i].Count != want[i].Count {
+				t.Errorf("%s day %d = %+v, want %+v", name, i, got[i], want[i])
+			}
+		}
+	}
+
+	// Material with no origin, or no date, is not a day the calendar offers:
+	// a selection over that day would come back empty.
+	for _, day := range fromSQL {
+		if day.Date.Before(time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("the calendar offers %s, which holds no dated imported material", day.Date.Format(time.RFC3339))
+		}
+	}
+}
+
+func TestImportedDaysBoundsTheCalendar(t *testing.T) {
+	store := sqliteImportedStore(t)
+	ctx := context.Background()
+	for _, day := range []string{"2026-12-16", "2026-12-15", "2026-12-14"} {
+		doc := importedTestDocument("https://e.com/"+day, "bot", day+" 08:30:00")
+		if err := store.CreateDocument(ctx, doc, []Chunk{}); err != nil {
+			t.Fatalf("CreateDocument: %v", err)
+		}
+	}
+
+	days, err := store.ImportedDays(ctx, 2)
+	if err != nil {
+		t.Fatalf("ImportedDays: %v", err)
+	}
+	if len(days) != 2 {
+		t.Fatalf("got %d days, want 2: %v", len(days), days)
+	}
+	if !days[0].Date.Equal(time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("the newest day returned is %s", days[0].Date.Format(time.RFC3339))
+	}
+}
+
+func TestImportedDaysOfAnEmptyArchive(t *testing.T) {
+	store := sqliteImportedStore(t)
+	days, err := store.ImportedDays(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("ImportedDays: %v", err)
+	}
+	if len(days) != 0 {
+		t.Fatalf("an empty archive offered %v", days)
+	}
+
+	// A calendar the store cannot fail on is not worth a test, so the fake's
+	// own failure path is pinned here too: a newsroom whose archive is broken
+	// has to be told rather than offered an empty menu.
+	fake := NewFakeStore()
+	fake.errors["ImportedDays"] = errors.New("disk on fire")
+	if _, err := fake.ImportedDays(context.Background(), 0); err == nil {
+		t.Error("ImportedDays swallowed the store's failure")
 	}
 }
 

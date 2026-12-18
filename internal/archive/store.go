@@ -101,6 +101,17 @@ type Store interface {
 	// day's news into an article.
 	ListImported(ctx context.Context, filter ImportedFilter) ([]*ArchiveDocument, error)
 
+	// ImportedDays lists the days the archive holds imported material for,
+	// newest first, bounded by limit (issue #254).
+	//
+	// It answers a question the day menu of a keyboard-driven chat asks and no
+	// document listing can answer cheaply: which days are worth offering as a
+	// button? Grouping in the store rather than over a returned page matters
+	// because an imported corpus runs to tens of thousands of records, and the
+	// newest few hundred of them are usually one day -- which would offer one
+	// button and call it a calendar.
+	ImportedDays(ctx context.Context, limit int) ([]ImportedDay, error)
+
 	// Chunk operations --------------------------------------------------------
 
 	// GetChunk retrieves a chunk by its stable ID.

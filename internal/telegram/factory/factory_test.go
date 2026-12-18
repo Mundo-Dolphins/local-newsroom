@@ -395,3 +395,49 @@ func TestResolve_RefusesARetentionThatIsNotANumber(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------
+// The patience of a keyboard-driven run (issue #254)
+// ---------------------------------------------------------------------------
+
+func TestResolve_ReadsHowLongAQuestionWaits(t *testing.T) {
+	s, err := Resolve(resolveFrom(map[string]string{
+		config.SettingNotifyEnabled:              "true",
+		config.SettingNotifyBotToken:             "token",
+		config.SettingTelegramFlowTimeoutMinutes: "40",
+	}), &config.File{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	// The setting is a number of minutes and the registry takes a duration: the
+	// conversion belongs here, so the surface never has to guess the unit.
+	if s.FlowTimeout != 40*time.Minute {
+		t.Errorf("flow timeout = %v, want 40 minutes", s.FlowTimeout)
+	}
+}
+
+func TestResolve_LeavesThePatienceAtZeroWhenNothingIsSet(t *testing.T) {
+	// Zero is left at zero rather than filled in here, because the surface owns
+	// the default: two defaults for one setting is one too many.
+	s, err := Resolve(resolveFrom(map[string]string{}), &config.File{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if s.FlowTimeout != 0 {
+		t.Errorf("flow timeout = %v, want the patience untouched", s.FlowTimeout)
+	}
+}
+
+func TestResolve_RefusesAPatienceThatIsNotANumber(t *testing.T) {
+	_, err := Resolve(resolveFrom(map[string]string{
+		config.SettingTelegramFlowTimeoutMinutes: "half an hour",
+	}), &config.File{})
+	if err == nil {
+		t.Fatal("a patience that is not a number was accepted")
+	}
+	// The refusal names the setting, because an operator with several timeouts
+	// configured has to know which one is wrong.
+	if !strings.Contains(err.Error(), config.SettingTelegramFlowTimeoutMinutes) {
+		t.Errorf("err = %v, want the setting named", err)
+	}
+}

@@ -299,6 +299,56 @@ func Progress(d app.RunDetail) string {
 	return b.String()
 }
 
+// Checks renders one run's readiness verdict for the "Show checks" button.
+//
+// # Why it is a read and not a decision
+//
+// The button says what the newsroom's own rule concluded and what the numbers
+// behind it are, and nothing else. An approval made from a notification would be
+// an approval nobody looked at, so the verdict is shown and the decision is left
+// to the buttons beside it.
+//
+// The rule is quoted rather than summarised: "ready" with no reason is a word,
+// and the reason is the sentence an operator acts on.
+func Checks(v app.ReviewVerdict) string {
+	mark := "❌"
+	if v.Ready {
+		mark = "✅"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s <b>%s</b> \u00b7 %s\n", mark, escapeHTML(v.RunID), escapeHTML(v.Status))
+	if v.Topic != "" {
+		// The operator is deciding on a phone, often away from the terminal that
+		// started the run: the story is what they remember, not the run id.
+		fmt.Fprintf(&b, "%s\n", escapeHTML(v.Topic))
+	}
+	if v.Reason != "" {
+		fmt.Fprintf(&b, "%s\n", escapeHTML(v.Reason))
+	}
+	check := v.FinalCheck
+	if check == "" {
+		check = "not reached"
+	}
+	fmt.Fprintf(&b, "\nFinal check: %s\n", escapeHTML(check))
+	fmt.Fprintf(&b, "Findings: %d\n", v.Findings)
+	if v.Quality != nil {
+		fmt.Fprintf(&b, "Quality: %.2f\n", *v.Quality)
+	}
+	for _, name := range v.OutputMissing {
+		fmt.Fprintf(&b, "\u26a0 Missing output: %s\n", escapeHTML(name))
+	}
+	for _, note := range v.BuildNotes {
+		fmt.Fprintf(&b, "\u26a0 %s\n", escapeHTML(note))
+	}
+	for _, w := range v.Warnings {
+		fmt.Fprintf(&b, "\u26a0 %s\n", escapeHTML(truncate(w, 200)))
+	}
+	for _, e := range v.Errors {
+		fmt.Fprintf(&b, "\u274c %s\n", escapeHTML(truncate(e, 200)))
+	}
+	return clampReply(b.String())
+}
+
 // terminalStatus reports whether a run has stopped moving.
 func terminalStatus(status string) bool {
 	switch status {

@@ -144,5 +144,49 @@ func (a *App) ImportSources(ctx context.Context, req SourceImportRequest) (sourc
 	return importer.Import(ctx, batch, req.DryRun)
 }
 
+// ImportedDay is one day the archive holds imported material for.
+//
+// It is the archive's own type rather than a copy: the day a menu offers has
+// to be the day a selection would return material for, and two types that
+// drift apart would offer days that come back empty.
+type ImportedDay = archive.ImportedDay
+
+// DefaultImportedDays is how many days a caller may ask for.
+const DefaultImportedDays = 7
+
+// MaxImportedDays is the ceiling on how many days one caller may ask for.
+//
+// The bound is not about the answer's size, it is about the query: grouping a
+// corpus of tens of thousands of records by day is cheap, but a caller asking
+// for every day in the archive is asking a chat surface to render a calendar
+// years long.
+const MaxImportedDays = 60
+
+// ImportedDays lists the days the imported corpus holds material for, newest
+// first (issue #254).
+//
+// It is the question a keyboard-driven chat asks before it offers a day button:
+// which days are worth offering? The newsroom with no archive configured answers
+// with no days rather than an error, because "no imported material" is the
+// truthful answer and the caller's menu has somewhere to put it.
+func (a *App) ImportedDays(ctx context.Context, limit int) ([]ImportedDay, error) {
+	db, ok := archivePath(a.cfg)
+	if !ok {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = DefaultImportedDays
+	}
+	if limit > MaxImportedDays {
+		limit = MaxImportedDays
+	}
+	store, err := archive.NewSQLiteStore(db)
+	if err != nil {
+		return nil, fmt.Errorf("opening archive: %w", err)
+	}
+	defer store.Close() //nolint:errcheck
+	return store.ImportedDays(ctx, limit)
+}
+
 // defaultImportEmbedBatchSize bounds how many chunks one embedding call carries.
 const defaultImportEmbedBatchSize = 10

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/flow"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
 )
 
@@ -36,6 +37,9 @@ type Service interface {
 	RunDetail(ctx context.Context, id string) (app.RunDetail, error)
 	// RetryStage re-runs one stage and continues the run.
 	RetryStage(ctx context.Context, id, stage string) error
+	// ResumeRun sends an interrupted or failed run round again, under the
+	// approvals it already holds.
+	ResumeRun(ctx context.Context, id string) error
 	// Cancel stops the run in flight.
 	Cancel()
 	// InFlight reports the run currently executing ("" when none).
@@ -73,6 +77,13 @@ type Publisher interface {
 type Bot interface {
 	// SendText answers one chat and returns the message's ID.
 	SendText(ctx context.Context, chatID, text string, replyTo int) (string, error)
+	// SendMenu answers one chat with a question and the buttons that answer
+	// it, and returns the message's ID so the message can be edited in place.
+	SendMenu(ctx context.Context, chatID, text string, buttons []notify.Button, replyTo int) (string, error)
+	// Buttons signs the buttons a run carries, for the message the run is
+	// watched in. Signing needs the bot token, which only the notification
+	// path holds.
+	Buttons(facts notify.RunFacts) []notify.Button
 	// EditMessage replaces a message the newsroom sent.
 	EditMessage(ctx context.Context, e notify.Edit) error
 	// AnswerCallbackQuery tells Telegram the press was received.
@@ -115,6 +126,26 @@ type Config struct {
 	// Nil records nothing, which is what a chat surface driven by a test wants:
 	// the record is a feature of the running newsroom, not of the routing.
 	Recorder Recorder
+	// Material is the imported archive (issue #248), which the day menu of a
+	// keyboard-driven run reads. Nil offers no days: a newsroom that never
+	// imported anything says so rather than offering a day that would come back
+	// empty.
+	Material Material
+	// FlowTimeout is how long a keyboard-driven run waits for its next answer.
+	// Zero takes DefaultFlowTimeout.
+	FlowTimeout time.Duration
+}
+
+// Material is the imported corpus a keyboard-driven run reads its day menu
+// from (issue #248).
+//
+// It is one method rather than the archive's whole surface because the menu
+// asks exactly one question: which days hold material worth a button? The
+// application answers it, so the chat surface never opens a database.
+type Material interface {
+	// ImportedDays lists the days the imported corpus holds material for,
+	// newest first.
+	ImportedDays(ctx context.Context, limit int) ([]app.ImportedDay, error)
 }
 
 // Chat is the chat surface.
@@ -129,6 +160,14 @@ type Chat struct {
 	followEvery time.Duration
 	// pollBackoff is how long to wait after a failed poll.
 	pollBackoff time.Duration
+	// material is the imported archive, or nil (issue #248).
+	material Material
+	// flows holds the keyboard-driven conversations waiting for an answer
+	// (issue #254). It is in memory on purpose: a half-answered question is not
+	// worth a file on disk.
+	flows *flow.Registry
+	// sweepEvery is how often expired flows are dropped and reported.
+	sweepEvery time.Duration
 }
 
 // NewChat builds the chat surface.
@@ -139,6 +178,10 @@ func NewChat(cfg Config) (*Chat, error) {
 	case cfg.Bot == nil:
 		return nil, errors.New("telegram: the chat surface needs a notification path to answer on")
 	}
+	// The sweep runs as often as the patience: sweeping less often than a
+	// conversation is kept would leave an operator answering an expired keyboard,
+	// and sweeping more often would read the registry for nothing.
+	registry := newFlowRegistry(cfg.FlowTimeout)
 	return &Chat{
 		table:       cfg.Table,
 		svc:         cfg.Service,
@@ -149,8 +192,30 @@ func NewChat(cfg Config) (*Chat, error) {
 		recorder:    cfg.Recorder,
 		followEvery: DefaultFollowEvery,
 		pollBackoff: DefaultPollBackoff,
+		material:    cfg.Material,
+		flows:       registry,
+		sweepEvery:  registry.TTL(),
 	}, nil
 }
+
+// newFlowRegistry builds the pending-conversation registry with the operator's
+// timeout, or the default when none was configured.
+func newFlowRegistry(timeout time.Duration) *flow.Registry {
+	r := flow.NewRegistry()
+	if timeout > 0 {
+		r.WithTimeout(timeout)
+	}
+	return r
+}
+
+// DefaultFlowTimeout is how long a keyboard-driven run waits for its next
+// answer before the newsroom gives up on it (issue #254, requirement 7).
+//
+// The same number serves as the sweep interval: a conversation cannot outlive
+// the timeout that expires it, so checking more often than that would only
+// find nothing, and checking less often would leave an expired question answerable
+// for a while after it had been cancelled.
+const DefaultFlowTimeout = 15 * time.Minute
 
 // DefaultFollowEvery is how often a followed run is re-read.
 //
@@ -189,6 +254,10 @@ func (c *Chat) Run(ctx context.Context) error {
 	}
 	c.log("telegram: listening for %d bound chat(s)", c.table.Len())
 	offset := int64(0)
+	// The conversations nobody is answering are swept as the loop turns: a
+	// long poll blocks, so the sweep hangs off the iteration that returns
+	// rather than off a timer nobody would select on.
+	nextSweep := time.Now().Add(c.sweepEvery)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -217,6 +286,27 @@ func (c *Chat) Run(ctx context.Context) error {
 			if err := c.Handle(ctx, u); err != nil {
 				c.log("telegram: update %d: %v", u.ID, err)
 			}
+		}
+		if !time.Now().Before(nextSweep) {
+			c.sweepFlows(ctx)
+			nextSweep = time.Now().Add(c.sweepEvery)
+		}
+	}
+}
+
+// sweepFlows cancels the keyboard-driven conversations nobody answered and says
+// so in the chat that was waiting (issue #254, requirement 7).
+//
+// The conversation is already gone by the time this runs: the registry dropped
+// it, so a late press finds nothing and is answered as a button this newsroom
+// does not remember. Telling the operator is the other half of expiring a flow,
+// because a keyboard that quietly stops working reads as a broken bot.
+func (c *Chat) sweepFlows(ctx context.Context) {
+	for _, f := range c.flows.Prune() {
+		c.log("telegram: the keyboard-driven run for chat %s timed out", f.ChatID)
+		t := thread{c: c, chatID: f.ChatID, ev: nil}
+		if err := t.reply(ctx, FlowTimeout(f)); err != nil {
+			c.log("telegram: the timeout notice for chat %s could not be sent: %v", f.ChatID, err)
 		}
 	}
 }
@@ -316,6 +406,11 @@ func (c *Chat) dispatch(ctx context.Context, u notify.Update, ev *audit.Event) e
 		return c.retry(ctx, t, binding, req)
 	case KindCancel:
 		return c.cancel(ctx, t, binding, req.RunID)
+	case KindStart, KindRun:
+		// /start and /run are the same conversation from two names: one is the
+		// command a new operator is told to try, the other is the one somebody
+		// who has used the chat types. Both begin the keyboard-driven run.
+		return c.beginFlow(ctx, t, binding, msg.UserID)
 	default:
 		ev.Outcome = audit.OutcomeUnhandled
 		return t.reply(ctx, fmt.Sprintf("%s is not a command this newsroom answers.\n\n%s", req.Kind, Help()))

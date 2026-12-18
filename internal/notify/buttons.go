@@ -47,8 +47,14 @@ type Button struct {
 	RunID string
 	// Stage is the stage to retry; only [ActionRetry] carries one.
 	Stage string
-	// Token proves the button was issued by this notifier for this run and
-	// action. It is checked before the action runs.
+	// Token is the callback data the button sends when it is pressed.
+	//
+	// For this package's own run buttons it is a signature over the action and
+	// the run, checked before the action runs. Another surface may put its own
+	// pending-state token here instead -- internal/flow mints
+	// "nr:<id>:<code>" and the registry that minted the id is the proof -- and
+	// it is sent as it stands. A button with no token is dropped rather than
+	// sent as a button that will be refused.
 	Token string
 	// IssuedAt is when the button was minted; a callback older than the
 	// notifier's TTL is stale and refused.

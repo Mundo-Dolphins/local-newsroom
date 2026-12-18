@@ -274,3 +274,75 @@ func TestArchivePathIgnoresTheDefault(t *testing.T) {
 		t.Errorf("archivePath = %q (%v), want %q", got, ok, explicit)
 	}
 }
+
+// TestImportedDaysAnswersWithNoDaysWhenNoArchiveIsConfigured pins the answer a
+// keyboard-driven chat gets before anybody has imported anything.
+//
+// It is "no days" rather than an error because "no imported material" is the
+// truthful answer and the caller's menu has somewhere to put it: a day question
+// that fails on a newsroom with no archive is a chat surface that cannot ask its
+// own question.
+func TestImportedDaysAnswersWithNoDaysWhenNoArchiveIsConfigured(t *testing.T) {
+	a, err := New(Options{Config: config.New(nil, ""), WorkspaceRoot: t.TempDir(), WorkspaceName: "default"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	days, err := a.ImportedDays(context.Background(), DefaultImportedDays)
+	if err != nil {
+		t.Fatalf("ImportedDays: %v", err)
+	}
+	if len(days) != 0 {
+		t.Errorf("a newsroom with no archive holds %d day(s), want none", len(days))
+	}
+}
+
+// TestImportedDaysListsTheDaysTheArchiveHolds is the question the day menu asks,
+// answered from a real archive.
+func TestImportedDaysListsTheDaysTheArchiveHolds(t *testing.T) {
+	db := seedMaterialArchive(t)
+	path := db
+	a, err := New(Options{Config: config.New(&config.File{Archive: config.ArchiveSection{DBPath: &path}}, ""),
+		WorkspaceRoot: filepath.Dir(db), WorkspaceName: "default"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	days, err := a.ImportedDays(context.Background(), DefaultImportedDays)
+	if err != nil {
+		t.Fatalf("ImportedDays: %v", err)
+	}
+	if len(days) != 2 {
+		t.Fatalf("the archive holds %d day(s), want the two seeded ones: %+v", len(days), days)
+	}
+	// Newest first, because a menu that offers last Tuesday before today is a
+	// menu an operator has to read twice.
+	if !days[0].Date.After(days[1].Date) {
+		t.Errorf("the days came back %+v, want newest first", days)
+	}
+	if days[0].Count == 0 {
+		t.Error("a day was offered with nothing to read on it")
+	}
+}
+
+// TestImportedDaysBoundsTheCalendar keeps one menu from asking for every day in
+// the archive.
+func TestImportedDaysBoundsTheCalendar(t *testing.T) {
+	db := seedMaterialArchive(t)
+	path := db
+	a, err := New(Options{Config: config.New(&config.File{Archive: config.ArchiveSection{DBPath: &path}}, ""),
+		WorkspaceRoot: filepath.Dir(db), WorkspaceName: "default"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// A caller asking for more than the ceiling is bounded rather than answered
+	// with a calendar years long, and a caller asking for none gets the default.
+	for _, limit := range []int{MaxImportedDays + 100, 0, -1} {
+		days, err := a.ImportedDays(context.Background(), limit)
+		if err != nil {
+			t.Fatalf("ImportedDays(%d): %v", limit, err)
+		}
+		if len(days) != 2 {
+			t.Errorf("limit %d answered with %d day(s), want the two seeded ones", limit, len(days))
+		}
+	}
+}

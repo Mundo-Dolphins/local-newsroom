@@ -305,3 +305,33 @@ Retrieval is off by default, the corpus is narrowed by `origin` and publication
 date before it is ranked, and a claim citing a chunk the run never retrieved
 fails the fact check. See
 [Retrieval over the imported corpus](corpus-retrieval.md).
+
+### From the Telegram keyboard
+
+A keyboard-driven run asks for the corpus by pressing **Imported corpus** at the
+source question and then a day
+([#254](telegram-chat.md#9-driving-it-with-buttons-alone)). The day list comes
+from `App.ImportedDays`, which groups the archive in SQL rather than reading a
+page of records:
+
+```sql
+SELECT substr(published_at, 1, 10) AS day, COUNT(*) AS n
+FROM documents
+WHERE origin <> '' AND published_at <> ''
+GROUP BY day
+ORDER BY day DESC
+```
+
+Only days that hold dated, attributed material are offered, newest first, and
+**Today** is named rather than dated so a menu read at midnight does not offer
+yesterday twice. The chat opens the archive **only when the configured file
+already exists** — opening an archive creates it — so a newsroom that has not run
+`newsroom import` yet is offered live search alone and told why:
+
+```
+This newsroom has no imported archive (archive.db_path), so the run searches live.
+```
+
+The chosen day becomes the run's material reference, which is the same contract
+a recipe's `material` input uses (#248): a recipe that declares one still wins,
+because the recipe is the more specific statement of what the run is for.

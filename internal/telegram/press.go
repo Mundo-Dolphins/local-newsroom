@@ -186,6 +186,18 @@ func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery, ev *au
 		}
 		return thread{c: c, chatID: cb.ChatID, messageID: cb.MessageID, ev: ev}.reply(ctx, UnboundChat())
 	}
+	// The allowlist check comes first, and it covers the keyboard-driven run's
+	// buttons as much as it covers #250's: a conversation opened in a chat this
+	// newsroom serves may only be answered from that chat. (issue #254, requirement 9)
+	if isFlowPress(cb.Data) {
+		return c.answerFlowPress(ctx, cb, ev)
+	}
+	// The chat's own review buttons come next. They are a second router over the
+	// same chat, and the rule that keeps the two honest is the one the reference
+	// repository's chain follows: each claims only its own prefix.
+	if isReviewPress(cb.Data) {
+		return c.answerReviewPress(ctx, cb, ev)
+	}
 	verified, err := c.bot.VerifyCallback(cb.Data)
 	if err != nil {
 		// The press is still answered: an unanswered button spins on the

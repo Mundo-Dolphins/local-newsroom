@@ -24,10 +24,20 @@ type sentText struct {
 	replyTo int
 }
 
+// sentMenu is one question the surface asked with buttons under it.
+type sentMenu struct {
+	chatID  string
+	text    string
+	buttons []notify.Button
+	replyTo int
+}
+
 // fakeBot records what the surface said and to whom.
 type fakeBot struct {
 	mu       sync.Mutex
 	sent     []sentText
+	menus    []sentMenu
+	facts    []notify.RunFacts
 	edits    []notify.Edit
 	answers  []string
 	answered []string
@@ -40,6 +50,9 @@ type fakeBot struct {
 	polls    int
 	offsets  []int64
 	updates  []notify.Update
+	// menuEr makes the next SendMenu fail, which is how a test says "the
+	// question never arrived" without a Telegram that is down.
+	menuEr error
 }
 
 func (f *fakeBot) SendText(_ context.Context, chatID, text string, replyTo int) (string, error) {
@@ -47,6 +60,84 @@ func (f *fakeBot) SendText(_ context.Context, chatID, text string, replyTo int) 
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, sentText{chatID: chatID, text: text, replyTo: replyTo})
 	return "4242", nil
+}
+
+func (f *fakeBot) SendMenu(_ context.Context, chatID, text string, buttons []notify.Button, replyTo int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.menuEr != nil {
+		err := f.menuEr
+		f.menuEr = nil
+		return "", err
+	}
+	f.sent = append(f.sent, sentText{chatID: chatID, text: text, replyTo: replyTo})
+	f.menus = append(f.menus, sentMenu{chatID: chatID, text: text, buttons: buttons, replyTo: replyTo})
+	return "4242", nil
+}
+
+// Buttons returns the signed buttons the notification path would put on a
+// finished run.
+func (f *fakeBot) Buttons(facts notify.RunFacts) []notify.Button {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.facts = append(f.facts, facts)
+	return []notify.Button{
+		{Label: "Open the run", Action: notify.ActionOpenRun, RunID: facts.RunID, Token: "tok-" + facts.RunID},
+		{Label: "Retry", Action: notify.ActionRetry, RunID: facts.RunID, Stage: "write", Token: "tok-" + facts.RunID},
+	}
+}
+
+// lastMenu is the menu the surface asked with last, read through the fake.
+func (f *fakeBot) lastMenu(t *testing.T) sentMenu {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.menus) == 0 {
+		t.Fatal("the surface asked no question with buttons")
+	}
+	return f.menus[len(f.menus)-1]
+}
+
+// editCount is how many messages the surface has replaced in place.
+func (f *fakeBot) editCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.edits)
+}
+
+// lastEdit is the message the surface replaced last, read through the fake.
+func (f *fakeBot) lastEdit(t *testing.T) notify.Edit {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.edits) == 0 {
+		t.Fatal("the surface replaced no message")
+	}
+	return f.edits[len(f.edits)-1]
+}
+
+// lastMenus is every question the surface asked with buttons, in order.
+func (f *fakeBot) lastMenus(t *testing.T) []sentMenu {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.menus) == 0 {
+		t.Fatal("the surface asked no question with buttons")
+	}
+	out := make([]sentMenu, len(f.menus))
+	copy(out, f.menus)
+	return out
+}
+
+// lastText is the last thing the surface said, with or without buttons.
+func (f *fakeBot) lastText(t *testing.T) string {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sent) == 0 {
+		t.Fatal("the surface answered nothing")
+	}
+	return f.sent[len(f.sent)-1].text
 }
 
 func (f *fakeBot) EditMessage(_ context.Context, e notify.Edit) error {
@@ -107,7 +198,11 @@ type fakeService struct {
 
 	recipes  []app.RecipeOption
 	recipeEr error
-	valid    app.RecipeValidation
+	// recipeDetail is what Recipe answers: the input schema the keyboard has to
+	// check before it promises a run it cannot ask for (#254).
+	recipeDetail   app.RecipeDetail
+	recipeDetailEr error
+	valid          app.RecipeValidation
 
 	started   []app.NewRunIntent
 	startID   string
@@ -118,6 +213,8 @@ type fakeService struct {
 	detailEr  error
 	retried   []string
 	retryEr   error
+	resumed   []string
+	resumeEr  error
 	verdicts  map[string]app.ReviewVerdict
 	verdictEr error
 	artifacts map[string]app.RunArtifact
@@ -163,7 +260,10 @@ func (f *fakeService) Recipes(string) ([]app.RecipeOption, error) {
 }
 
 func (f *fakeService) Recipe(string, string) (app.RecipeDetail, error) {
-	return app.RecipeDetail{}, nil
+	if f.recipeDetailEr != nil {
+		return app.RecipeDetail{}, f.recipeDetailEr
+	}
+	return f.recipeDetail, nil
 }
 
 func (f *fakeService) ValidateRecipeInputs(string, string, map[string]string) (app.RecipeValidation, error) {
@@ -241,6 +341,16 @@ func (f *fakeService) RunArtifact(id, kind string) (app.RunArtifact, error) {
 		return app.RunArtifact{}, errors.New("no such artifact")
 	}
 	return a, nil
+}
+
+func (f *fakeService) ResumeRun(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.resumeEr != nil {
+		return f.resumeEr
+	}
+	f.resumed = append(f.resumed, id)
+	return nil
 }
 
 func (f *fakeService) ApprovePublication(_ context.Context, runID, note string) error {

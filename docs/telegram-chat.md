@@ -1,8 +1,10 @@
 # Asking the newsroom for a run from Telegram
 
-Issue #251, and the record of it in [#253](#10-the-record-of-the-conversation).
+Issue #251, the keyboard that drives it in
+[#254](#9-driving-it-with-buttons-alone), and the record of it in
+[#253](#11-the-record-of-the-conversation).
 How an operator who is not on the LAN asks for an article or a thread, follows
-it while it runs, and approves it — from a chat.
+it while it runs, and approves it — from a chat, without typing prose.
 
 [#250](remote-review.md) is the other half: it pushes a message when a run
 finishes and answers the buttons on it. This is the half that listens for what
@@ -21,7 +23,7 @@ authentication and the same rule.
 ## 1. The shape of it
 
 ```
-an operator types /new the trade
+an operator types /new the trade      — or /start and presses buttons
       │
       ▼
 notify.ReceiveUpdates getUpdates, long-polled and held open
@@ -30,6 +32,9 @@ telegram.Table        chat + user → one row → one profile
       │  an unbound chat is refused and told what it would need
       ▼
 command.Parse         /new, /recipe, /runs, … — free text is never a topic
+      │
+      ├─ /start, /run ──► flow.Registry   one question at a time, pending state
+      │                     server-side; every press answers in place
       ▼
 app.Service.StartNewRun   the same call the REST route and the TUI make
       ▼
@@ -248,6 +253,8 @@ message the newsroom cannot answer is not replayed forever.
 
 | command | what it does |
 | --- | --- |
+| `/start` | drive a run with buttons: profile, recipe, format, sources, day |
+| `/run` | the same conversation, under the name a keyboard expects |
 | `/new <topic>` | start a run on a topic |
 | `/recipe <id> key=value …` | start a run on a recipe |
 | `/suggest <topic>` | show what a topic would need before spending a run |
@@ -266,9 +273,9 @@ That list is the one `command.Commands` holds, and `/help`, the free-text
 refusal and the unknown-command refusal all render from it, so the three cannot
 disagree about what the surface answers.
 
-A run starts **only** from `/new`, `/recipe` or a confirmed button. Free text is
-never a topic on its own, because a message typed minutes into a run must not
-spend ten minutes of model time by accident:
+A run starts **only** from `/start`, `/new`, `/recipe` or a confirmed button.
+Free text is never a topic on its own, because a message typed minutes into a
+run must not spend ten minutes of model time by accident:
 
 ```
 I only act on commands. A run starts from /new <topic> or /recipe <id>; anything else costs nothing.
@@ -343,11 +350,224 @@ newsroom rather than as a refusal.
 
 ---
 
-## 9. What the newsroom will not do
+## 9. Driving it with buttons alone
+
+[#254](https://github.com/Mundo-Dolphins/local-newsroom/issues/254). `/start`
+(or `/run`) asks for whatever the newsroom needs, **one question at a time**,
+and answers every question with a keyboard:
+
+```
+Which editorial profile is this run for?
+
+1. javi — Mundo Dolphins
+2. Cancel
+
+Which recipe should it follow?
+1. standard
+2. week-review
+3. Cancel
+
+How should the piece come out?
+1. article
+2. thread
+3. Cancel
+
+Where should the sources come from?
+1. Live search
+2. Imported corpus
+3. Cancel
+
+Which day's material should it read?
+1. Today (14)
+2. 2026-12-17 (9)
+3. Cancel
+
+javi · week-review · thread · 2026-12-17 · imported corpus
+Start this run?
+1. Yes, start it
+2. Cancel
+```
+
+Nothing above needs typed prose. The first command is the only thing typed, and
+the recipe is what carries the topic: a keyboard-driven run asks `NewRunIntent`
+for `Topic: ""` because the recipe already names what the run is about.
+
+**A recipe that demands a value no keyboard can carry is refused where it is
+chosen**, not at the confirm question:
+
+```
+⛔ Your answer was understood, but the newsroom could not ask the next question:
+recipe "morning-brief" needs a value for "topic", and a keyboard has nowhere to
+type one: run /recipe morning-brief topic=…
+
+The keyboard above is still the question it was for: press it again, or Cancel.
+```
+
+A keyboard supplies no input values, so answering four questions only to be told
+a value was missing would be four questions wasted. The refusal names the
+command that can run the recipe, and the conversation is rolled back to the
+recipe question rather than parked on a step whose buttons are gone. An input of
+type `material` does not count: that is the one input the source and day
+questions fill.
+
+### The keyboard map
+
+| where | buttons | where they lead |
+| --- | --- | --- |
+| `/start`, `/run` | the profiles of this chat's author layer | the recipe question |
+| the recipe question | the recipes that profile can run | the format question |
+| the format question | `article`, `thread`, `hybrid` | the source question |
+| the source question | `Live search`, `Imported corpus` | the day question, or straight to confirm |
+| the day question | the days the archive holds material for, plus **Today** | the confirm question |
+| the confirm question | `Yes, start it` | the run starts; the message becomes its progress |
+| every question | `Cancel` | the conversation ends and nothing was started |
+| a finished run | `✅ Approve`, `🔁 Request changes`, `⛔ Reject`, `🔎 Show sources`, `🧪 Show checks` | the review endpoints of #250 |
+| a thread with more than one page | `• Post 1/n` … up to five at a time | that page of the thread, buttons kept |
+
+The order is fixed and the source question comes **before** the day question,
+because a live run has no day to choose: the day question is **skipped** rather
+than answered with an empty menu. A menu with one button would be a question the
+operator has to read to learn there is nothing to choose.
+
+**Free text is still accepted** — that is #251, and it has not gone away. What
+changed is that nothing in the main path *needs* it: `/new the trade` and
+`/start` reach the same `app.Service.StartNewRun`.
+
+### One message, and it is the bot's
+
+Every question after the first is **edited into the message the keyboard is
+already on**, so exactly one keyboard is on screen at any moment. A conversation
+that sent a message per question would leave six messages on a phone with the
+last keyboard under the first.
+
+The message being edited is always one **this newsroom sent**. The operator's own
+message is never edited, and never even threaded off: `reply_parameters` puts the
+question under `/start`, and every later edit is of that message's id.
+
+### What a press carries, and why it is so short
+
+```
+nr:<flow id>:<code>       a question of a keyboard-driven run
+rv:<run id>:<code>        a decision about a run on disk
+```
+
+**No value is ever packed into a callback.** A press carries a one or two
+character code — `o0`, `o1` for the first and second option, `x` for cancel, `y`
+for "yes, start it" — resolved against the buttons the flow *last put on screen*.
+That is what makes a stale index safe: pressing an index the current question no
+longer has is refused as a code this newsroom does not know, rather than
+resolved against a list re-read at press time and answered with a different
+option.
+
+The reason is the Bot API's own ceiling. Read from
+[`InlineKeyboardButton`](https://core.telegram.org/bots/api/types/inlinekeyboardbutton)
+at the time of writing:
+
+| field | documented range |
+| --- | --- |
+| `callback_data` | **1–64 bytes** |
+| `InlineKeyboardButton.text` | not stated |
+| number of rows or buttons in a keyboard | not stated |
+| `sendMessage.text` / `editMessageText.text` | **1–4096 characters** |
+| `answerCallbackQuery.text` | **0–200 characters** |
+
+Sixty-four bytes is the binding constraint, and it is why the design looks the
+way it does. The prefixes cost three bytes each and the separators two more,
+which leaves a run id a budget of `64 − 3 − 2 − 6 = 53` bytes — and a run id is
+`run-` plus a body the manifest bounds at **128 characters**, so the bound is
+real: a run whose id is that long is offered **no** review buttons, and the
+surface logs why, rather than sending a keyboard Telegram refuses to deliver.
+`TestReviewPayloadsStayInsideTheDocumentedCeiling` walks the worst case the
+builders can emit against the ceiling, and `TestTheCodesOnTheWireAreTheDocumentedOnes`
+pins the literals, because a code renamed consistently in one commit is invisible
+to a behavioural test.
+
+The message ceiling is honoured by two bounds rather than one: the artifact a
+button reads is cut to 3000 bytes on a rune boundary, and the whole answer is
+then clamped to 3500 characters. Cutting the artifact first is what leaves the
+answer's own markup closed.
+
+### Two prefixes, not one
+
+`nr` and `rv` are different things and are routed by different code. `nr` names
+a **pending conversation** the registry can lose; `rv` names a **run on disk**
+and is re-resolved against the chat's binding at press time, so an invented
+payload is refused exactly like a forged `/approve 999`. Extending the closed
+action set of #250 instead would have given the HTTP callback route an approval
+path nobody asked for.
+
+### An idle conversation expires
+
+A keyboard on somebody's screen is not something to leave out overnight. After
+`telegram.flow_timeout_minutes` (default **15**, ceiling 1440; **0 is refused**
+rather than read as "never") the conversation is cancelled, the pending entry is
+dropped, and the chat is told what it lost:
+
+```
+⌛ The keyboard-driven run was cancelled: no answer arrived within 15 minutes.
+
+It had got as far as profile javi and recipe week-review. Nothing was started.
+
+Send /start to ask again.
+```
+
+The sweep runs on the same interval as the patience, and conversations are held
+**in memory only**: a restart forgets every half-answered question, which is the
+intended behaviour rather than a gap. Sixty-four are held at once; when the
+registry is full an expired conversation goes first and the oldest goes next.
+
+### A press that cannot be used is answered, not swallowed
+
+Every kind of refusal gets its own message and its own record, because one
+message for all of them would tell an operator with a stale keyboard that their
+payload was malformed:
+
+| what happened | what the operator is told |
+| --- | --- |
+| the prefix is not this newsroom's | `That button is not one this newsroom wrote, so nothing was done. …` |
+| the code is not one this question offers | the same, because the two are the same mistake to make |
+| the conversation is gone | `That question is no longer open: the conversation timed out and its buttons were taken away. Send /start to ask again.` |
+| the press is somebody else's | `That question belongs to somebody else in this chat. Send /start to ask your own.` |
+| the chat is not bound | the unbound-chat refusal of #180 |
+| the press understood, but the run was refused | `⛔ That button could not be used: <the reason>` |
+
+The three cases the acceptance criteria name — wrong prefix, unreadable id,
+unknown code — are tested separately in
+`TestAMalformedCallbackIsAnsweredAndRecorded`, each asserted on the message *and*
+on the record it leaves behind.
+
+### The imported corpus in the day menu
+
+The day question reads the archive [#248](imported-sources.md) built, grouped in
+SQL rather than over a page of records, and it offers **only days that actually
+hold material** with an origin and a date. Today is named `Today` rather than by
+its date, and offered at most once.
+
+The archive is opened **only when the configured file already exists**. Opening
+an archive creates it, and a chat surface that created one on startup would
+answer the day menu with a corpus that does not exist. A newsroom that has not
+run `newsroom import` yet is offered live search alone:
+
+```
+This newsroom has no imported archive (archive.db_path), so the run searches live.
+```
+
+### Buttons and the allowlist
+
+The allowlist of #180 applies to buttons exactly as it does to commands: a press
+from a chat with no row is refused with the unbound-chat message and recorded,
+and a press from another person than the one who started the conversation is
+refused even inside a chat the table has a row for.
+
+---
+
+## 10. What the newsroom will not do
 
 - **It does not publish.** No Bluesky credential exists in this process, and
   the config parser refuses one.
-- **It does not start a run from free text.**
+- **It does not start a run from free text.** A message that is not a command
+  and is not a press on a button of this newsroom costs nothing. `/start` is the
+  way in that needs no prose: see [section 9](#9-driving-it-with-buttons-alone).
 - **It does not queue a second run.** One run is in flight at a time, and the
   second ask is refused by naming the run that is already going rather than
   silently replacing it:
@@ -371,7 +591,7 @@ newsroom rather than as a refusal.
 
 ---
 
-## 10. The record of the conversation
+## 11. The record of the conversation
 
 [#253](https://github.com/Mundo-Dolphins/local-newsroom/issues/253). Every update
 the surface acts on leaves a record, whether or not the newsroom knew what to do
@@ -459,7 +679,7 @@ first reported it.
 
 ---
 
-## 11. Where the code is
+## 12. Where the code is
 
 | file | what it owns |
 | --- | --- |
@@ -469,6 +689,10 @@ first reported it.
 | `internal/telegram/command.go` | the command grammar |
 | `internal/telegram/commands.go` | the handlers |
 | `internal/telegram/press.go` | button presses |
+| `internal/flow/flow.go` | the state machine: the questions, the codes, the limits |
+| `internal/flow/registry.go` | the pending conversations, their patience and their bound |
+| `internal/telegram/flow.go` | the keyboard: rendering a question, answering a press |
+| `internal/telegram/review.go` | the review buttons of a finished run and the thread's pages |
 | `internal/telegram/render.go` | the messages, and the length ceiling |
 | `internal/telegram/wire_test.go` | the real notifier against a fake Bot API |
 | `internal/audit/audit.go` | the record's shape, its closed set of outcomes |
@@ -478,7 +702,7 @@ first reported it.
 
 ---
 
-## 12. The other half
+## 13. The other half
 
 [#250](remote-review.md) is the review surface: one message when a run finishes,
 buttons that press the API, signed callback tokens, and the endpoint the buttons

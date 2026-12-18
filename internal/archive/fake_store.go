@@ -367,6 +367,48 @@ func (f *FakeStore) ListImported(ctx context.Context, filter ImportedFilter) ([]
 	return docs, nil
 }
 
+// ImportedDays implements Store.ImportedDays.
+//
+// The fake reproduces the SQL store's two rules rather than hiding them: a
+// document with no origin or no publication date is never offered as a day,
+// and the days come back newest first. A calendar the fake got wrong would let
+// a flow offer a day the real selection returns nothing for.
+func (f *FakeStore) ImportedDays(_ context.Context, limit int) ([]ImportedDay, error) {
+	if f.shouldFail("ImportedDays") {
+		return nil, f.errors["ImportedDays"]
+	}
+
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	counts := map[string]int{}
+	for _, doc := range f.documents {
+		prov := doc.SourceProvenance
+		if prov.Origin == "" || prov.PublishedAt == "" {
+			continue
+		}
+		day := prov.PublishedAt
+		if len(day) > 10 {
+			day = day[:10]
+		}
+		counts[day]++
+	}
+
+	days := make([]ImportedDay, 0, len(counts))
+	for day, count := range counts {
+		parsed, err := time.ParseInLocation("2006-01-02", day, time.UTC)
+		if err != nil {
+			continue
+		}
+		days = append(days, ImportedDay{Date: parsed, Count: count})
+	}
+	sort.Slice(days, func(i, j int) bool { return days[i].Date.After(days[j].Date) })
+	if limit > 0 && limit < len(days) {
+		days = days[:limit]
+	}
+	return days, nil
+}
+
 // DocumentExists implements Store.DocumentExists.
 func (f *FakeStore) DocumentExists(ctx context.Context, id StableDocumentID) (bool, error) {
 	f.mu.RLock()

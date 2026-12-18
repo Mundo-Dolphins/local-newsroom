@@ -49,6 +49,11 @@ const (
 	KindRetry
 	// KindCancel stops the in-flight run.
 	KindCancel
+	// KindStart begins a keyboard-driven run. It is /run under the name a new
+	// operator is told to try; the two are the same conversation.
+	KindStart
+	// KindRun begins a keyboard-driven run.
+	KindRun
 )
 
 // String names the kind as the command an operator types.
@@ -84,6 +89,10 @@ func (k Kind) String() string {
 		return "/retry"
 	case KindCancel:
 		return "/cancel"
+	case KindStart:
+		return "/start"
+	case KindRun:
+		return "/run"
 	default:
 		return "?"
 	}
@@ -132,6 +141,8 @@ var Commands = []struct {
 	{"/reject", "/reject [run]", "withdraw every approval a run holds"},
 	{"/retry", "/retry <stage> [run]", "re-run one stage of a run"},
 	{"/cancel", "/cancel [run]", "stop the run in flight"},
+	{"/start", "/start", "drive a run with buttons: profile, recipe, format, day, sources"},
+	{"/run", "/run", "the same keyboard-driven run as /start"},
 	{"/profiles", "/profiles", "the profiles this chat may run under"},
 	{"/recipes", "/recipes", "the recipes of this chat's author layer"},
 	{"/help", "/help", "this list"},
@@ -232,7 +243,7 @@ func Parse(text string) (Request, error) {
 			req.RunID = rest
 		}
 
-	case KindRuns, KindProfiles, KindRecipes, KindHelp:
+	case KindRuns, KindProfiles, KindRecipes, KindHelp, KindStart, KindRun:
 		if rest != "" {
 			return req, fmt.Errorf("%s takes no argument: %s", kind, Usage(kind.String()))
 		}
@@ -244,6 +255,8 @@ func Parse(text string) (Request, error) {
 // half of Commands: the list an operator reads and the switch the dispatcher
 // runs.
 var commandKinds = map[string]Kind{
+	"start":    KindStart,
+	"run":      KindRun,
 	"new":      KindNew,
 	"recipe":   KindRecipe,
 	"suggest":  KindSuggest,
