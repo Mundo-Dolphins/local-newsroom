@@ -416,6 +416,20 @@ func (t thread) answered(text string) {
 	t.ev.Detail = text
 }
 
+// refuse answers an update by declining it, and records the refusal.
+//
+// It exists because "answered" and "refused" are different answers to the
+// question the history is read for: an operator asking what a chat asked and
+// what happened wants "the newsroom would not approve that" to read differently
+// from "the newsroom approved it". Setting the outcome before answering is what
+// makes the difference stick, because answered only fills an outcome nobody set.
+func (t thread) refuse(ctx context.Context, text string) error {
+	if t.ev != nil && t.ev.Outcome == "" {
+		t.ev.Outcome = audit.OutcomeRefused
+	}
+	return t.reply(ctx, text)
+}
+
 // note writes what the update maps to into its record.
 //
 // outcome is "" when the call only knows the run: the outcome of a command is

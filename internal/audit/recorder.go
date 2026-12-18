@@ -154,6 +154,10 @@ func (r *Recorder) Record(_ context.Context, e Event) error {
 	kept, dropped := r.prune(doc.Events)
 	doc.Events = kept
 	doc.Source = r.source
+	// The count the policy has dropped is kept in the document, not only in the
+	// log line: the question "was this ever recorded, or was it pruned?" is
+	// asked weeks later, when the log has rotated away.
+	doc.Dropped += dropped
 
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -182,7 +186,7 @@ func (r *Recorder) Read(_ context.Context, q Query) (RecordSet, error) {
 		return RecordSet{Source: r.source}, err
 	}
 	out := make([]Event, 0, len(doc.Events))
-	dropped := 0
+	dropped := doc.Dropped
 	for _, e := range doc.Events {
 		if q.Source != "" && e.Source != q.Source {
 			continue
@@ -280,8 +284,11 @@ func (r *Recorder) printf(format string, args ...any) {
 
 // record is the stored document.
 type record struct {
-	Version int     `json:"version"`
-	Source  string  `json:"source"`
+	Version int    `json:"version"`
+	Source  string `json:"source"`
+	// Dropped counts the records the retention policy has removed. It is part of
+	// the document so the count outlives the log line that first reported it.
+	Dropped int     `json:"dropped,omitempty"`
 	Events  []Event `json:"events"`
 }
 
@@ -291,7 +298,7 @@ func quote(v string) string {
 	if v == "" {
 		return `""`
 	}
-	if !strings.ContainsAny(v, " \t\"") {
+	if !strings.ContainsAny(v, " \t\n\r\"") {
 		return v
 	}
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`).Replace(v) + `"`

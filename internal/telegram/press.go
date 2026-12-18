@@ -23,18 +23,18 @@ const RejectionNote = "rejected from the Telegram chat"
 // decide answers /approve and /reject.
 func (c *Chat) decide(ctx context.Context, t thread, b Binding, id string, approve bool) error {
 	if c.pub == nil {
-		return t.reply(ctx, noPublisher(approve))
+		return t.refuse(ctx, noPublisher(approve))
 	}
 	resolved, err := c.resolveRun(ctx, b, id)
 	if err != nil {
-		return t.reply(ctx, escapeHTML(err.Error()))
+		return t.refuse(ctx, escapeHTML(err.Error()))
 	}
 	note := ApprovalNote
 	if !approve {
 		note = RejectionNote
 	}
 	if err := decidePublication(ctx, c.pub, resolved, approve, note); err != nil {
-		return t.reply(ctx, fmt.Sprintf("⛔ Run <code>%s</code> was not %s: %s",
+		return t.refuse(ctx, fmt.Sprintf("⛔ Run <code>%s</code> was not %s: %s",
 			escapeHTML(resolved), verb(approve), escapeHTML(err.Error())))
 	}
 	c.log("telegram: run %s %s from %s", resolved, verb(approve), b.Describe())
@@ -102,10 +102,10 @@ func decisionMark(approve bool) string {
 func (c *Chat) retry(ctx context.Context, t thread, b Binding, req Request) error {
 	resolved, err := c.resolveRun(ctx, b, req.RunID)
 	if err != nil {
-		return t.reply(ctx, escapeHTML(err.Error()))
+		return t.refuse(ctx, escapeHTML(err.Error()))
 	}
 	if err := c.svc.RetryStage(ctx, resolved, req.Stage); err != nil {
-		return t.reply(ctx, fmt.Sprintf("⛔ %s was not re-run for <code>%s</code>: %s",
+		return t.refuse(ctx, fmt.Sprintf("⛔ %s was not re-run for <code>%s</code>: %s",
 			escapeHTML(req.Stage), escapeHTML(resolved), escapeHTML(err.Error())))
 	}
 	c.log("telegram: re-running %s of run %s from %s", req.Stage, resolved, b.Describe())
@@ -125,15 +125,15 @@ func (c *Chat) retry(ctx context.Context, t thread, b Binding, req Request) erro
 func (c *Chat) cancel(ctx context.Context, t thread, b Binding, id string) error {
 	inFlight := c.svc.InFlight()
 	if inFlight == "" {
-		return t.reply(ctx, "No run is in flight, so there is nothing to cancel.")
+		return t.refuse(ctx, "No run is in flight, so there is nothing to cancel.")
 	}
 	if trimmed := strings.TrimSpace(id); trimmed != "" {
 		resolved, err := expandRun(ctx, c.svc, b, trimmed)
 		if err != nil {
-			return t.reply(ctx, escapeHTML(err.Error()))
+			return t.refuse(ctx, escapeHTML(err.Error()))
 		}
 		if resolved != inFlight {
-			return t.reply(ctx, fmt.Sprintf("Run <code>%s</code> is not the one in flight (<code>%s</code>), "+
+			return t.refuse(ctx, fmt.Sprintf("Run <code>%s</code> is not the one in flight (<code>%s</code>), "+
 				"so nothing was cancelled.", escapeHTML(resolved), escapeHTML(inFlight)))
 		}
 	}
