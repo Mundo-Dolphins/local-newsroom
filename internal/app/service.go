@@ -240,6 +240,16 @@ type NewRunIntent struct {
 	// RecipeInputs are the recipe's input values, name → value, as typed in
 	// the wizard ("name=value" pairs).
 	RecipeInputs map[string]string
+
+	// MaterialRef names the imported material the run reads instead of
+	// discovering it (issue #248, driven by the day menu of issue #254). It is
+	// a comma-separated list of key=value pairs, for example
+	// "origin=phins-news-bot,from=2026-12-15,to=2026-12-15,limit=50".
+	//
+	// A recipe input of type material wins over it: the recipe is the more
+	// specific declaration of what the run is for, and the same rule governs a
+	// value typed on a command line and one pressed from a phone.
+	MaterialRef string
 }
 
 // Valid checks the intent's source-mode specific fields.

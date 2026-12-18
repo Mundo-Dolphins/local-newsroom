@@ -456,6 +456,7 @@ func (a *App) StartNewRun(ctx context.Context, intent NewRunIntent) (string, err
 		QualityThreshold: 0,
 		RecipeID:         strings.TrimSpace(intent.Recipe),
 		RecipeInputs:     intent.RecipeInputs,
+		MaterialRef:      strings.TrimSpace(intent.MaterialRef),
 	}
 	plan, err := a.plan(ctx, ri)
 	if err != nil {

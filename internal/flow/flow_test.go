@@ -230,9 +230,9 @@ func TestFlowAnswersEveryButton(t *testing.T) {
 	}{
 		{name: "the profile question takes the first profile", step: StepProfile, code: "o0", wantStep: StepRecipe, wantResult: ResultAsked},
 		{name: "the recipe question takes the second recipe", step: StepRecipe, code: "o1", wantStep: StepFormat, wantResult: ResultAsked},
-		{name: "the format question takes thread", step: StepFormat, code: "o1", wantStep: StepDay, wantResult: ResultAsked},
-		{name: "the day question takes yesterday", step: StepDay, code: "o1", wantStep: StepSource, wantResult: ResultAsked},
-		{name: "the source question takes the corpus", step: StepSource, code: "o1", wantStep: StepConfirm, wantResult: ResultAsked},
+		{name: "the format question takes thread", step: StepFormat, code: "o1", wantStep: StepSource, wantResult: ResultAsked},
+		{name: "the source question takes the corpus", step: StepSource, code: "o1", wantStep: StepDay, wantResult: ResultAsked},
+		{name: "the day question takes yesterday", step: StepDay, code: "o1", wantStep: StepConfirm, wantResult: ResultAsked},
 		{name: "confirming starts the run", step: StepConfirm, code: CodeStart, wantStep: StepConfirm, wantResult: ResultStarted},
 		{name: "cancelling from the first question", step: StepProfile, code: CodeCancel, wantStep: StepProfile, wantResult: ResultCancelled},
 		{name: "cancelling from the last question", step: StepConfirm, code: CodeCancel, wantStep: StepConfirm, wantResult: ResultCancelled},
@@ -511,4 +511,81 @@ func TestChooseIndexReadsOnlyOptionCodes(t *testing.T) {
 			t.Errorf("chooseIndex(%q) = %d, %v; want %d, %v", tt.code, got, ok, tt.want, tt.ok)
 		}
 	}
+}
+
+// TestFlowStepsOverAQuestionTheNewsroomCannotAsk covers the day question when
+// the operator chose live search: there is no imported material to read a day
+// of, and the newsroom says so by skipping rather than by refusing.
+func TestFlowStepsOverAQuestionTheNewsroomCannotAsk(t *testing.T) {
+	options := walkOptions()
+	options.answers[StepDay] = Answers{Skip: true, Note: "live search reads no day"}
+	f := newFlow(t, StepSource)
+	if f.Source != SourceSearch {
+		t.Fatalf("the fixture parked on %s with source %v", f.Step(), f.Source)
+	}
+
+	menu, result, err := f.Answer(Press{ID: f.ID, Code: "o0"}, options)
+	if err != nil {
+		t.Fatalf("Answer: %v", err)
+	}
+	if result != ResultAsked {
+		t.Errorf("result = %v, want %v", result, ResultAsked)
+	}
+	if f.Step() != StepConfirm {
+		t.Fatalf("the flow landed on %s, want %s", f.Step(), StepConfirm)
+	}
+	if menu.Step != StepConfirm {
+		t.Errorf("the menu asks %q, want %q", menu.Question, StepConfirm.Question())
+	}
+	// The skipped question left no value behind: a day the run never asked for
+	// must not reach the material reference.
+	if f.Day != "" {
+		t.Errorf("Day = %q after the day question was skipped", f.Day)
+	}
+	// And the skipped question is on the record of what was asked, in order.
+	if !sawStep(options.asked, StepDay) || !sawStep(options.asked, StepConfirm) {
+		t.Errorf("asked %v, want the day question and then the confirm question", options.asked)
+	}
+}
+
+// TestFlowAsksTheNextQuestionAfterSkipping covers the second turn of the loop:
+// stepping over the day question lands on the confirm question, which is asked
+// normally rather than skipped as well.
+func TestFlowAsksTheNextQuestionAfterSkipping(t *testing.T) {
+	options := walkOptions()
+	options.answers[StepDay] = Answers{Skip: true}
+	f := newFlow(t, StepSource)
+	if _, _, err := f.Answer(Press{ID: f.ID, Code: "o0"}, options); err != nil {
+		t.Fatalf("Answer: %v", err)
+	}
+	if !sawStep(options.asked, StepConfirm) {
+		t.Fatalf("the machine asked %v and never asked the confirm question", options.asked)
+	}
+	if f.note == "live search reads no day" {
+		t.Error("the skipped question's note was carried into the next one")
+	}
+}
+
+// TestFlowRefusesToSkipAQuestionThatHasSomethingToSay keeps the skip honest: it
+// is one question's escape hatch, not a way to walk past any question.
+func TestFlowRefusesToSkipAQuestionThatHasSomethingToSay(t *testing.T) {
+	f := newFlow(t, StepProfile)
+	options := walkOptions()
+	options.answers[StepRecipe] = Answers{Skip: true}
+	if _, _, err := f.Answer(Press{ID: f.ID, Code: "o0"}, options); err == nil {
+		t.Fatal("Answer let the recipe question be skipped")
+	}
+	if f.Step() != StepProfile {
+		t.Errorf("the flow moved to %s", f.Step())
+	}
+}
+
+// sawStep reports whether a step was asked for.
+func sawStep(steps []Step, want Step) bool {
+	for _, s := range steps {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }

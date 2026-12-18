@@ -144,12 +144,12 @@ func TestRegistryPruneReportsWhatItDropped(t *testing.T) {
 		t.Fatalf("Begin: %v", err)
 	}
 	if got := r.Prune(); len(got) != 0 {
-		t.Fatalf("Prune dropped %v before any flow expired", got)
+		t.Fatalf("Prune dropped %d flows before any of them expired", len(got))
 	}
 
 	advance(2 * time.Minute)
 	gone := r.Prune()
-	if len(gone) != 1 || gone[0] != fast.ID {
+	if len(gone) != 1 || gone[0].ID != fast.ID {
 		t.Fatalf("Prune dropped %v, want only %q", gone, fast.ID)
 	}
 	if _, ok := r.Get(slow.ID); !ok {

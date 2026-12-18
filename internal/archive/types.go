@@ -504,6 +504,20 @@ func ImportedDocumentID(sourceURL string) StableDocumentID {
 	return StableDocumentID(fmt.Sprintf("arch:%x", sum[:8]))
 }
 
+// ImportedDay is one day the archive holds imported material for.
+//
+// The day is UTC midnight, because that is what the stored publication date
+// is compared against: the selection a material reference performs bounds
+// dates in UTC, and a calendar that disagreed with the selection it is meant
+// to preview would offer days the selection then returns nothing for.
+type ImportedDay struct {
+	// Date is the day, at UTC midnight.
+	Date time.Time
+
+	// Count is how many imported documents the archive holds for that day.
+	Count int
+}
+
 // ImportedFilter selects imported material by the service that delivered it
 // and the day it was published.
 //

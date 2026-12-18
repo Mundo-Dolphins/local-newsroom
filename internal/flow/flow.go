@@ -82,9 +82,17 @@ const (
 
 // Step is one question the flow asks.
 //
-// The order is the order of the question, and it is the order the ticket asked
-// for: who is asking, what kind of piece, in what shape, from which day, read
-// from where — and then, and only then, go.
+// # Why the source question comes before the day question
+//
+// The ticket lists the menus as profile, recipe, format, day, source mode,
+// confirm. The order here puts source before day, and that is deliberate: the
+// day question only means something when the run reads the imported archive, and
+// an operator who has just been asked "which day?" and then told the day was not
+// used because they picked live search has been asked a question that did not
+// matter. Asking where the material comes from first makes the day question a
+// question the newsroom can skip outright.
+//
+// The set of menus is the ticket's; only the order of two of them moved.
 type Step int
 
 // The questions a flow asks, in order.
@@ -95,10 +103,10 @@ const (
 	StepRecipe
 	// StepFormat asks how the piece should come out.
 	StepFormat
-	// StepDay asks which day's material the run reads.
-	StepDay
 	// StepSource asks whether the run searches live or reads the archive.
 	StepSource
+	// StepDay asks which day's material the run reads.
+	StepDay
 	// StepConfirm shows what the run will be and asks before spending it.
 	StepConfirm
 
@@ -119,8 +127,8 @@ var questions = [steps]string{
 	StepProfile: "Which editorial profile is this run for?",
 	StepRecipe:  "Which recipe should it follow?",
 	StepFormat:  "How should the piece come out?",
-	StepDay:     "Which day's material should it read?",
 	StepSource:  "Where should the sources come from?",
+	StepDay:     "Which day's material should it read?",
 	StepConfirm: "Start this run?",
 }
 
@@ -155,6 +163,14 @@ type Answers struct {
 	// Note is the second line under the question, "" when there is nothing to
 	// add.
 	Note string
+	// Skip says the newsroom has no question to ask here, and the flow moves on
+	// without recording an answer.
+	//
+	// It is the day question when the operator chose live search: there is no
+	// imported material to read a day of. An empty menu would be a refusal, and
+	// a refusal would leave the operator parked on a keyboard the newsroom has
+	// taken away.
+	Skip bool
 }
 
 // Choice is one button of a menu, already reduced to a code.
@@ -336,16 +352,43 @@ func (f *Flow) Answer(press Press, options Options) (Menu, Result, error) {
 	}
 	f.step = next
 
-	answers, err := options.For(next, f)
-	if err != nil {
-		*f = snapshot
-		return Menu{}, ResultRefused, err
+	// A question the newsroom has nothing to ask is stepped over rather than
+	// offered an empty menu, and the stepping-over is a loop because two
+	// questions in a row can be skippable.
+	for {
+		answers, err := options.For(f.step, f)
+		if err != nil {
+			*f = snapshot
+			return Menu{}, ResultRefused, err
+		}
+		if answers.Skip {
+			next, err := f.skip()
+			if err != nil {
+				*f = snapshot
+				return Menu{}, ResultRefused, err
+			}
+			f.step = next
+			continue
+		}
+		if err := f.Offer(answers); err != nil {
+			*f = snapshot
+			return Menu{}, ResultRefused, err
+		}
+		return f.Menu(), ResultAsked, nil
 	}
-	if err := f.Offer(answers); err != nil {
-		*f = snapshot
-		return Menu{}, ResultRefused, err
+}
+
+// skip moves past a question the newsroom has nothing to ask, recording no
+// answer for it.
+//
+// Only the day question can be skipped: it is the only one whose answer depends
+// on an answer to an earlier question. Everything before it has something to
+// offer whatever was chosen, and the confirm step is not a question with options.
+func (f *Flow) skip() (Step, error) {
+	if f.step == StepDay {
+		return StepConfirm, nil
 	}
-	return f.Menu(), ResultAsked, nil
+	return f.step, fmt.Errorf("flow: %s has nothing to skip", f.step)
 }
 
 // unknown is the refusal for a code no button of this question sends.
@@ -364,9 +407,6 @@ func (f *Flow) record(value string) (Step, error) {
 		return StepFormat, nil
 	case StepFormat:
 		f.Format = value
-		return StepDay, nil
-	case StepDay:
-		f.Day = value
 		return StepSource, nil
 	case StepSource:
 		src, ok := ParseSource(value)
@@ -374,6 +414,9 @@ func (f *Flow) record(value string) (Step, error) {
 			return f.step, fmt.Errorf("flow: %q is not a source this flow can run on", value)
 		}
 		f.Source = src
+		return StepDay, nil
+	case StepDay:
+		f.Day = value
 		return StepConfirm, nil
 	default:
 		return f.step, fmt.Errorf("flow: nothing follows %s", f.step)

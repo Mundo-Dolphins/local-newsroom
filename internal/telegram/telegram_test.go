@@ -24,10 +24,20 @@ type sentText struct {
 	replyTo int
 }
 
+// sentMenu is one question the surface asked with buttons under it.
+type sentMenu struct {
+	chatID  string
+	text    string
+	buttons []notify.Button
+	replyTo int
+}
+
 // fakeBot records what the surface said and to whom.
 type fakeBot struct {
 	mu       sync.Mutex
 	sent     []sentText
+	menus    []sentMenu
+	facts    []notify.RunFacts
 	edits    []notify.Edit
 	answers  []string
 	answered []string
@@ -47,6 +57,44 @@ func (f *fakeBot) SendText(_ context.Context, chatID, text string, replyTo int) 
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, sentText{chatID: chatID, text: text, replyTo: replyTo})
 	return "4242", nil
+}
+
+func (f *fakeBot) SendMenu(_ context.Context, chatID, text string, buttons []notify.Button, replyTo int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, sentText{chatID: chatID, text: text, replyTo: replyTo})
+	f.menus = append(f.menus, sentMenu{chatID: chatID, text: text, buttons: buttons, replyTo: replyTo})
+	return "4242", nil
+}
+
+// Buttons returns the signed buttons the notification path would put on a
+// finished run.
+func (f *fakeBot) Buttons(facts notify.RunFacts) []notify.Button {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.facts = append(f.facts, facts)
+	return []notify.Button{
+		{Label: "Open the run", Action: notify.ActionOpenRun, RunID: facts.RunID, Token: "tok-" + facts.RunID},
+		{Label: "Retry", Action: notify.ActionRetry, RunID: facts.RunID, Stage: "write", Token: "tok-" + facts.RunID},
+	}
+}
+
+// lastMenu is the menu the surface asked with last, read through the fake.
+func (f *fakeBot) lastMenu(t *testing.T) sentMenu {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.menus) == 0 {
+		t.Fatal("the surface asked no question with buttons")
+	}
+	return f.menus[len(f.menus)-1]
+}
+
+// editCount is how many messages the surface has replaced in place.
+func (f *fakeBot) editCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.edits)
 }
 
 func (f *fakeBot) EditMessage(_ context.Context, e notify.Edit) error {

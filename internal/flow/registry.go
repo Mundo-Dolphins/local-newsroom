@@ -185,17 +185,18 @@ func (r *Registry) Drop(id string) {
 	r.forgetLocked(id)
 }
 
-// Prune drops every flow whose time has run out and returns their ids, oldest
-// first.
+// Prune drops every flow whose time has run out and returns them, oldest first.
 //
-// The caller is told which ones went because an operator who walked away should
-// be told the conversation was cancelled rather than left waiting for a keyboard
-// that has been taken away.
-func (r *Registry) Prune() []string {
+// The caller is handed the flows rather than their ids because it has to say
+// something to the operator whose conversation went: an operator who walked away
+// should be told the conversation was cancelled rather than left waiting for a
+// keyboard that has been taken away, and saying so needs the chat the question
+// was asked in.
+func (r *Registry) Prune() []*Flow {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
-	var gone []string
+	var gone []*Flow
 	for _, id := range r.order {
 		f, ok := r.flows[id]
 		if !ok {
@@ -204,7 +205,7 @@ func (r *Registry) Prune() []string {
 		if now.Before(f.Expires) {
 			continue
 		}
-		gone = append(gone, id)
+		gone = append(gone, f)
 		r.forgetLocked(id)
 	}
 	return gone

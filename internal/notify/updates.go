@@ -225,6 +225,28 @@ func (n *Notifier) SendText(ctx context.Context, chatID, text string, replyTo in
 	return n.send(ctx, Message{ChatID: chatID, Text: text, ParseMode: ParseModeHTML, ReplyTo: replyTo})
 }
 
+// SendMenu sends one message carrying inline buttons and returns its ID.
+//
+// SendText sends a message with no keyboard, which is right for every reply the
+// chat surface gives to a typed command. A keyboard-driven conversation needs
+// the other shape: the question and the buttons that answer it, in one message,
+// so the operator never has to go looking for a second message with the
+// buttons under it.
+//
+// The buttons are the caller's. This package signs the tokens of its own run
+// buttons and does not mint tokens for anybody else; a button whose token is
+// already callback data is sent as it stands, and a button with no token is
+// dropped on the way out exactly as everywhere else.
+func (n *Notifier) SendMenu(ctx context.Context, chatID, text string, buttons []Button, replyTo int) (string, error) {
+	return n.send(ctx, Message{
+		ChatID:    chatID,
+		Text:      text,
+		ParseMode: ParseModeHTML,
+		Buttons:   buttons,
+		ReplyTo:   replyTo,
+	})
+}
+
 // Edit is a replacement for a message the newsroom already sent.
 type Edit struct {
 	// ChatID is the conversation the message is in.

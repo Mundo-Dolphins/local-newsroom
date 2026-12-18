@@ -832,6 +832,60 @@ func (s *SQLiteStore) ListImported(ctx context.Context, filter ImportedFilter) (
 	return docs, nil
 }
 
+// ImportedDays implements Store.ImportedDays.
+//
+// The grouping happens in SQL because the answer is a property of the whole
+// corpus, not of a page of it: substr over the stored ISO-8601 text groups by
+// the day the selection would put the document in, and the (origin,
+// published_at) index carries the "has an origin" predicate.
+//
+// Material with no origin or no publication date is never offered. Both are
+// ” by the migration's own rule, and a day button for material nobody can
+// date would promise a selection that comes back empty.
+func (s *SQLiteStore) ImportedDays(ctx context.Context, limit int) ([]ImportedDay, error) {
+	query := `
+		SELECT substr(published_at, 1, 10) AS day, COUNT(*) AS n
+		FROM documents
+		WHERE origin <> '' AND published_at <> ''
+		GROUP BY day
+		ORDER BY day DESC
+	`
+	args := []any{}
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list imported days: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var days []ImportedDay
+	for rows.Next() {
+		var (
+			day   string
+			count int
+		)
+		if err := rows.Scan(&day, &count); err != nil {
+			return nil, fmt.Errorf("failed to scan an imported day: %w", err)
+		}
+		// A stored date that does not parse is not a day. Skipping it keeps one
+		// malformed record from failing the whole calendar; the record is still
+		// reachable through ListImported, which compares the text as written.
+		parsed, perr := time.ParseInLocation("2006-01-02", day, time.UTC)
+		if perr != nil {
+			continue
+		}
+		days = append(days, ImportedDay{Date: parsed, Count: count})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating imported days: %w", err)
+	}
+	return days, nil
+}
+
 // DocumentExists implements Store.DocumentExists.
 func (s *SQLiteStore) DocumentExists(ctx context.Context, id StableDocumentID) (bool, error) {
 	var exists int
