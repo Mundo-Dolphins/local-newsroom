@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
 )
 
@@ -158,22 +159,31 @@ func (c *Chat) cancel(ctx context.Context, t thread, b Binding, id string) error
 // The rule #250 set still holds: the press carries a signed token and not an
 // action, so nothing that reads an update can act on a token this newsroom did
 // not write, and the action set is closed.
-func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery) error {
+//
+// Every exit writes the record (issue #253), including the refusals: a press
+// this newsroom would not act on is exactly the press an operator asks about
+// afterwards.
+func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery, ev *audit.Event) error {
 	if !c.servesChat(cb.ChatID) {
 		// The press is still answered: a button left spinning tells the operator
 		// nothing about why nothing happened, whatever the newsroom decided.
+		ev.Outcome = audit.OutcomeRefused
 		if aerr := c.bot.AnswerCallbackQuery(ctx, cb.QueryID, c.bot.Answer(notify.Callback{}, ErrUnboundChat)); aerr != nil {
 			return aerr
 		}
-		return thread{c: c, chatID: cb.ChatID, messageID: cb.MessageID}.reply(ctx, UnboundChat())
+		return thread{c: c, chatID: cb.ChatID, messageID: cb.MessageID, ev: ev}.reply(ctx, UnboundChat())
 	}
 	verified, err := c.bot.VerifyCallback(cb.Data)
 	if err != nil {
 		// The press is still answered: an unanswered button spins on the
 		// operator's phone whatever the newsroom decided.
+		ev.Outcome = audit.OutcomeRefused
 		_ = c.bot.AnswerCallbackQuery(ctx, cb.QueryID, c.bot.Answer(notify.Callback{}, err))
 		return err
 	}
+	// The run the press was about is known only now: the token is what carries
+	// it, and a press whose token this newsroom did not write names no run.
+	ev.RunID = verified.RunID
 	err = c.act(ctx, verified)
 	answer := c.bot.Answer(verified, err)
 	if aerr := c.bot.AnswerCallbackQuery(ctx, cb.QueryID, answer); aerr != nil {
@@ -183,9 +193,19 @@ func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery) error 
 		// The operator was told on their own phone, and the log says the same
 		// thing where an operator who did not see the toast can still find it.
 		c.log("telegram: press on %s of run %s refused: %v", verified.Action, verified.RunID, err)
+		ev.Outcome = audit.OutcomeRefused
+		ev.Detail = err.Error()
 		return err
 	}
 	c.log("telegram: press on %s of run %s from chat %s", verified.Action, verified.RunID, cb.ChatID)
+	// A retry is the one press that costs the newsroom something: it starts work
+	// again. Every other button reads state or decides a run, and is answered.
+	if verified.Action == notify.ActionRetry {
+		ev.Outcome = audit.OutcomeStarted
+	} else {
+		ev.Outcome = audit.OutcomeAnswered
+	}
+	ev.Detail = string(verified.Action)
 	return nil
 }
 

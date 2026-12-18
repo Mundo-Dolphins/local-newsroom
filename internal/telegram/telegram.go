@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
 )
 
@@ -109,6 +111,10 @@ type Config struct {
 	// dry-run style start still shows what the newsroom would have answered.
 	// Nil sends it to the chat like any other reply.
 	Out io.Writer
+	// Recorder keeps the record of what this surface was asked (issue #253).
+	// Nil records nothing, which is what a chat surface driven by a test wants:
+	// the record is a feature of the running newsroom, not of the routing.
+	Recorder Recorder
 }
 
 // Chat is the chat surface.
@@ -119,6 +125,7 @@ type Chat struct {
 	bot         Bot
 	logf        func(string, ...any)
 	out         io.Writer
+	recorder    Recorder
 	followEvery time.Duration
 	// pollBackoff is how long to wait after a failed poll.
 	pollBackoff time.Duration
@@ -139,6 +146,7 @@ func NewChat(cfg Config) (*Chat, error) {
 		bot:         cfg.Bot,
 		logf:        cfg.Logf,
 		out:         cfg.Out,
+		recorder:    cfg.Recorder,
 		followEvery: DefaultFollowEvery,
 		pollBackoff: DefaultPollBackoff,
 	}, nil
@@ -219,32 +227,62 @@ func (c *Chat) Run(ctx context.Context) error {
 // only to avoid hammering an API that is answering 502.
 const DefaultPollBackoff = 5 * time.Second
 
-// Handle answers one update.
+// Handle answers one update and records what it was asked.
+//
+// # Why the record is built before routing and filled in after
+//
+// The ids and the payload are known from the update alone, and they are the
+// fields that matter most: an update the newsroom could not route is exactly
+// the one whose chat, user and text have to survive. So the record starts here,
+// travels down with the answer it belongs to, and has its outcome written once
+// the router or the handler knows it. An update that never reaches a handler is
+// still recorded, as unhandled.
 func (c *Chat) Handle(ctx context.Context, u notify.Update) error {
+	ev := newEvent(u)
+	err := c.dispatch(ctx, u, &ev)
+	c.remember(ctx, &ev, err)
+	return err
+}
+
+// dispatch routes one update and writes what the newsroom did into ev.
+func (c *Chat) dispatch(ctx context.Context, u notify.Update, ev *audit.Event) error {
 	if u.Callback != nil {
-		return c.handlePress(ctx, u.Callback)
+		return c.handlePress(ctx, u.Callback, ev)
 	}
 	msg := u.Message
 	if msg == nil {
+		// An update that carries neither a message nor a button press names
+		// nobody: there is no chat to attribute it to and nothing to record.
 		return nil
 	}
 	// One thread per update: every answer to this message is threaded under it.
-	t := thread{c: c, chatID: msg.ChatID, messageID: msg.MessageID}
+	t := thread{c: c, chatID: msg.ChatID, messageID: msg.MessageID, ev: ev}
 	binding, ok := c.table.Resolve(msg.ChatID, msg.UserID)
 	if !ok {
 		// The refusal is the whole point of the table: a chat that is not bound
 		// is told what it would need, rather than running under whatever profile
 		// the newsroom happens to default to.
+		ev.Profile = ""
 		return t.reply(ctx, UnboundChat())
 	}
+	ev.Profile = binding.Profile
 	req, err := Parse(msg.Text)
 	if err != nil {
+		ev.Outcome = audit.OutcomeRefused
 		return t.reply(ctx, fmt.Sprintf("%s\n\n%s", err, Help()))
 	}
+	ev.Command = req.Name
 	switch req.Kind {
 	case KindFreeText:
+		// Free text is refused rather than treated as a topic, and the record
+		// says so: an operator reading the history should not have to guess
+		// whether the newsroom considered the question.
+		ev.Outcome = audit.OutcomeRefused
 		return t.reply(ctx, FreeTextRefused())
 	case KindUnknown:
+		// A command that matches no route is the update worth keeping: it is a
+		// typo, or a command somebody expected to exist.
+		ev.Outcome = audit.OutcomeUnhandled
 		return t.reply(ctx, UnknownCommand(req.Name))
 	case KindHelp:
 		return t.reply(ctx, Help())
@@ -273,8 +311,52 @@ func (c *Chat) Handle(ctx context.Context, u notify.Update) error {
 	case KindCancel:
 		return c.cancel(ctx, t, binding, req.RunID)
 	default:
+		ev.Outcome = audit.OutcomeUnhandled
 		return t.reply(ctx, fmt.Sprintf("%s is not a command this newsroom answers.\n\n%s", req.Kind, Help()))
 	}
+}
+
+// remember writes the record of one update, when a recorder was configured.
+//
+// A record that cannot be written is reported and never fatal. The update has
+// already been answered by the time this runs, so failing here would turn a
+// missing history into a broken conversation — and the log line of the durable
+// sink's own error is how an operator learns the record has a hole.
+func (c *Chat) remember(ctx context.Context, ev *audit.Event, dispatchErr error) {
+	if c.recorder == nil {
+		return
+	}
+	if dispatchErr != nil && ev.Outcome != audit.OutcomeUnhandled {
+		// An error out of the dispatcher means the newsroom did not do what it
+		// set out to do, whatever the command meant to.
+		ev.Outcome = audit.OutcomeRefused
+		ev.Detail = dispatchErr.Error()
+	}
+	if err := c.recorder.Record(ctx, *ev); err != nil {
+		c.log("telegram: the record of update %d could not be written: %v", ev.UpdateID, err)
+	}
+}
+
+// newEvent builds the record of an update from the update alone.
+//
+// Everything known before routing: who asked, from where, and what they asked.
+// The payload is stored as it arrived; the recorder redacts it on the way out,
+// so one rule governs every place a payload is written.
+func newEvent(u notify.Update) audit.Event {
+	ev := audit.Event{Time: time.Now(), Source: audit.SourceChat, UpdateID: u.ID}
+	switch {
+	case u.Callback != nil:
+		ev.Kind = audit.KindCallback
+		ev.ChatID = u.Callback.ChatID
+		ev.UserID = u.Callback.UserID
+		ev.Payload = u.Callback.Data
+	case u.Message != nil:
+		ev.Kind = audit.KindMessage
+		ev.ChatID = u.Message.ChatID
+		ev.UserID = u.Message.UserID
+		ev.Payload = u.Message.Text
+	}
+	return ev
 }
 
 // thread is where the answers to one update go.
@@ -290,11 +372,16 @@ type thread struct {
 	// messageID is the message being answered (0 when there is nothing to
 	// thread under, as for a press whose message Telegram did not name).
 	messageID int
+	// ev is the record of the update being answered (issue #253). It carries the
+	// run the answer is about, and reply writes what was answered into it, so the
+	// record says what the newsroom said and not only that it said something.
+	ev *audit.Event
 }
 
 // reply answers one update, threaded under the message that asked.
 func (t thread) reply(ctx context.Context, text string) error {
 	text = clampReply(text)
+	t.answered(text)
 	if t.c.out != nil {
 		if _, err := fmt.Fprintln(t.c.out, text); err != nil {
 			return err
@@ -302,6 +389,46 @@ func (t thread) reply(ctx context.Context, text string) error {
 	}
 	_, err := t.c.bot.SendText(ctx, t.chatID, text, t.messageID)
 	return err
+}
+
+// answered writes the answer into the record of the update being answered.
+//
+// Only the first line is kept, and only when nothing has set the outcome yet:
+// a command that started a run is recorded as started however it was answered,
+// and an answer of several paragraphs is a document, not a record.
+func (t thread) answered(text string) {
+	if t.ev == nil {
+		return
+	}
+	if t.ev.Outcome == "" {
+		t.ev.Outcome = audit.OutcomeAnswered
+	}
+	if line, _, found := strings.Cut(text, "\n"); found {
+		t.ev.Detail = line
+		return
+	}
+	t.ev.Detail = text
+}
+
+// note writes what the update maps to into its record.
+//
+// outcome is "" when the call only knows the run: the outcome of a command is
+// what the newsroom did with it, and that is decided where the work happens, not
+// where the run was named. A thread with no record ignores the call, so a chat
+// surface driven without a recorder needs no special casing.
+func (t thread) note(outcome audit.Outcome, runID, detailFormat string, detailArgs ...any) {
+	if t.ev == nil {
+		return
+	}
+	if runID != "" {
+		t.ev.RunID = runID
+	}
+	if outcome != "" {
+		t.ev.Outcome = outcome
+	}
+	if detailFormat != "" {
+		t.ev.Detail = fmt.Sprintf(detailFormat, detailArgs...)
+	}
 }
 
 // log records an event when a logger was configured.

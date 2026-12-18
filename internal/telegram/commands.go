@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
 )
 
@@ -100,6 +101,9 @@ func (c *Chat) startRun(ctx context.Context, t thread, b Binding, topic, recipeI
 	if err != nil {
 		return t.reply(ctx, startRefused(err))
 	}
+	// The record says the run exists and who asked for it. This is the outcome
+	// that costs model time, so it is the one worth being able to answer for.
+	t.note(audit.OutcomeStarted, id, "run %s started as %s", id, recipeLabel(intent))
 	c.log("telegram: run %s started from %s (%s)", id, b.Describe(), recipeLabel(intent))
 	subject := topic
 	if subject == "" {
@@ -172,6 +176,7 @@ func (c *Chat) showRun(ctx context.Context, t thread, b Binding, id string, foll
 	if err != nil {
 		return t.reply(ctx, escapeHTML(err.Error()))
 	}
+	t.note("", resolved, "")
 	detail, err := c.svc.RunDetail(ctx, resolved)
 	if err != nil {
 		return t.reply(ctx, fmt.Sprintf("Run <code>%s</code> could not be read: %s",
