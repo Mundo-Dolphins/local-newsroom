@@ -477,6 +477,7 @@ func TestAMalformedCallbackIsAnsweredAndRecorded(t *testing.T) {
 		{name: "another surface's prefix", data: func(string) string { return "un:12:p" }},
 		{name: "no fields at all", data: func(string) string { return "nonsense" }},
 		{name: "an id the registry does not hold", data: func(string) string { return "nr:000000:o0" }, wantsMessage: true},
+		{name: "a payload with no id in it", data: func(string) string { return "nr::o0" }, wantsMessage: true},
 		{name: "a code no button of the question sends", data: func(id string) string { return "nr:" + id + ":zz" }, wantsMessage: true},
 		{name: "a payload with a field too many", data: func(id string) string { return "nr:" + id + ":o0:extra" }, wantsMessage: true},
 	}

@@ -299,8 +299,12 @@ func (c *Chat) answerFlowStuck(ctx context.Context, cb *notify.CallbackQuery, ev
 }
 
 // operatorMistake reports whether a refusal is the operator's to correct: a
-// prefix that is not ours, an id the registry does not hold, a press from
-// somebody else, or a code no button of the question sends.
+// prefix that is not ours, a malformed payload, an id the registry does not
+// hold, a press from somebody else, or a code no button of the question sends.
+//
+// A malformed payload is parsed before this is ever consulted, so it is not
+// listed here: an error this function cannot be handed is a branch that reads as
+// if it mattered and does not.
 //
 // Everything else a refusal can be is a failure to ask the next question, and
 // the two deserve different messages for the reason answerFlowStuck gives.
@@ -309,7 +313,6 @@ func operatorMistake(err error) bool {
 	case errors.Is(err, flow.ErrNoFlow),
 		errors.Is(err, flow.ErrWrongPrefix),
 		errors.Is(err, flow.ErrBadShape),
-		errors.Is(err, flow.ErrBadID),
 		errors.Is(err, flow.ErrUnknownCode),
 		errors.Is(err, ErrForeignPress),
 		errors.Is(err, ErrUnboundChat):
