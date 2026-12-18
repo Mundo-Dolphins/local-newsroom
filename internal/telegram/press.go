@@ -29,6 +29,10 @@ func (c *Chat) decide(ctx context.Context, t thread, b Binding, id string, appro
 	if err != nil {
 		return t.refuse(ctx, escapeHTML(err.Error()))
 	}
+	// The run the decision is about, recorded before the decision is made: an
+	// approval that then fails is the record an operator most needs, and it is
+	// the one that would have no run id.
+	t.note("", resolved, "")
 	note := ApprovalNote
 	if !approve {
 		note = RejectionNote
@@ -104,6 +108,7 @@ func (c *Chat) retry(ctx context.Context, t thread, b Binding, req Request) erro
 	if err != nil {
 		return t.refuse(ctx, escapeHTML(err.Error()))
 	}
+	t.note("", resolved, "")
 	if err := c.svc.RetryStage(ctx, resolved, req.Stage); err != nil {
 		return t.refuse(ctx, fmt.Sprintf("⛔ %s was not re-run for <code>%s</code>: %s",
 			escapeHTML(req.Stage), escapeHTML(resolved), escapeHTML(err.Error())))
@@ -127,6 +132,9 @@ func (c *Chat) cancel(ctx context.Context, t thread, b Binding, id string) error
 	if inFlight == "" {
 		return t.refuse(ctx, "No run is in flight, so there is nothing to cancel.")
 	}
+	// The run that was cancelled is the one in flight, whether or not the command
+	// named it: an explicit id that does not match is refused below.
+	t.note("", inFlight, "")
 	if trimmed := strings.TrimSpace(id); trimmed != "" {
 		resolved, err := expandRun(ctx, c.svc, b, trimmed)
 		if err != nil {
