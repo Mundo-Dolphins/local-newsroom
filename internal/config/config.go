@@ -164,6 +164,19 @@ type TelegramSection struct {
 	// needs its own bound: the notify timeout is sized for a send, which is
 	// over in a second.
 	PollTimeout *float64 `yaml:"poll_timeout"`
+
+	// AuditRetainDays is how many days of the conversation record are kept
+	// (issue #253). Zero means the default.
+	//
+	// The record is bounded because it holds message text: an unbounded history
+	// of a busy group is a growing file of other people's sentences, which is
+	// both a disk story and a privacy one.
+	AuditRetainDays *int `yaml:"audit_retain_days"`
+
+	// AuditMaxRecords bounds how many records are kept, whatever their age.
+	// Zero means the default. It is the bound that holds when a newsroom types
+	// far more than the window assumes.
+	AuditMaxRecords *int `yaml:"audit_max_records"`
 }
 
 // TelegramBinding is one row of the chat → profile table.

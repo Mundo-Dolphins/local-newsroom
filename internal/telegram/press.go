@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
 )
 
@@ -22,18 +23,22 @@ const RejectionNote = "rejected from the Telegram chat"
 // decide answers /approve and /reject.
 func (c *Chat) decide(ctx context.Context, t thread, b Binding, id string, approve bool) error {
 	if c.pub == nil {
-		return t.reply(ctx, noPublisher(approve))
+		return t.refuse(ctx, noPublisher(approve))
 	}
 	resolved, err := c.resolveRun(ctx, b, id)
 	if err != nil {
-		return t.reply(ctx, escapeHTML(err.Error()))
+		return t.refuse(ctx, escapeHTML(err.Error()))
 	}
+	// The run the decision is about, recorded before the decision is made: an
+	// approval that then fails is the record an operator most needs, and it is
+	// the one that would have no run id.
+	t.note("", resolved, "")
 	note := ApprovalNote
 	if !approve {
 		note = RejectionNote
 	}
 	if err := decidePublication(ctx, c.pub, resolved, approve, note); err != nil {
-		return t.reply(ctx, fmt.Sprintf("⛔ Run <code>%s</code> was not %s: %s",
+		return t.refuse(ctx, fmt.Sprintf("⛔ Run <code>%s</code> was not %s: %s",
 			escapeHTML(resolved), verb(approve), escapeHTML(err.Error())))
 	}
 	c.log("telegram: run %s %s from %s", resolved, verb(approve), b.Describe())
@@ -101,12 +106,18 @@ func decisionMark(approve bool) string {
 func (c *Chat) retry(ctx context.Context, t thread, b Binding, req Request) error {
 	resolved, err := c.resolveRun(ctx, b, req.RunID)
 	if err != nil {
-		return t.reply(ctx, escapeHTML(err.Error()))
+		return t.refuse(ctx, escapeHTML(err.Error()))
 	}
+	t.note("", resolved, "")
 	if err := c.svc.RetryStage(ctx, resolved, req.Stage); err != nil {
-		return t.reply(ctx, fmt.Sprintf("⛔ %s was not re-run for <code>%s</code>: %s",
+		return t.refuse(ctx, fmt.Sprintf("⛔ %s was not re-run for <code>%s</code>: %s",
 			escapeHTML(req.Stage), escapeHTML(resolved), escapeHTML(err.Error())))
 	}
+	// The retry is recorded as started here rather than by the answer that
+	// follows, because a retry is the one command that costs the newsroom
+	// something: work has begun whether or not its state can still be read, and
+	// the record has to say the same thing from either end of the action.
+	t.note(audit.OutcomeStarted, "", "")
 	c.log("telegram: re-running %s of run %s from %s", req.Stage, resolved, b.Describe())
 	detail, derr := c.svc.RunDetail(ctx, resolved)
 	if derr != nil {
@@ -124,15 +135,18 @@ func (c *Chat) retry(ctx context.Context, t thread, b Binding, req Request) erro
 func (c *Chat) cancel(ctx context.Context, t thread, b Binding, id string) error {
 	inFlight := c.svc.InFlight()
 	if inFlight == "" {
-		return t.reply(ctx, "No run is in flight, so there is nothing to cancel.")
+		return t.refuse(ctx, "No run is in flight, so there is nothing to cancel.")
 	}
+	// The run that was cancelled is the one in flight, whether or not the command
+	// named it: an explicit id that does not match is refused below.
+	t.note("", inFlight, "")
 	if trimmed := strings.TrimSpace(id); trimmed != "" {
 		resolved, err := expandRun(ctx, c.svc, b, trimmed)
 		if err != nil {
-			return t.reply(ctx, escapeHTML(err.Error()))
+			return t.refuse(ctx, escapeHTML(err.Error()))
 		}
 		if resolved != inFlight {
-			return t.reply(ctx, fmt.Sprintf("Run <code>%s</code> is not the one in flight (<code>%s</code>), "+
+			return t.refuse(ctx, fmt.Sprintf("Run <code>%s</code> is not the one in flight (<code>%s</code>), "+
 				"so nothing was cancelled.", escapeHTML(resolved), escapeHTML(inFlight)))
 		}
 	}
@@ -158,22 +172,33 @@ func (c *Chat) cancel(ctx context.Context, t thread, b Binding, id string) error
 // The rule #250 set still holds: the press carries a signed token and not an
 // action, so nothing that reads an update can act on a token this newsroom did
 // not write, and the action set is closed.
-func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery) error {
+//
+// Every exit writes the record (issue #253), including the refusals: a press
+// this newsroom would not act on is exactly the press an operator asks about
+// afterwards.
+func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery, ev *audit.Event) error {
 	if !c.servesChat(cb.ChatID) {
 		// The press is still answered: a button left spinning tells the operator
 		// nothing about why nothing happened, whatever the newsroom decided.
+		ev.Outcome = audit.OutcomeRefused
 		if aerr := c.bot.AnswerCallbackQuery(ctx, cb.QueryID, c.bot.Answer(notify.Callback{}, ErrUnboundChat)); aerr != nil {
 			return aerr
 		}
-		return thread{c: c, chatID: cb.ChatID, messageID: cb.MessageID}.reply(ctx, UnboundChat())
+		return thread{c: c, chatID: cb.ChatID, messageID: cb.MessageID, ev: ev}.reply(ctx, UnboundChat())
 	}
 	verified, err := c.bot.VerifyCallback(cb.Data)
 	if err != nil {
 		// The press is still answered: an unanswered button spins on the
-		// operator's phone whatever the newsroom decided.
+		// operator's phone whatever the newsroom decided. The record of the
+		// refusal is left to remember, which records any error out of the
+		// dispatcher as refused; saying it twice here would be two rules for one
+		// fact.
 		_ = c.bot.AnswerCallbackQuery(ctx, cb.QueryID, c.bot.Answer(notify.Callback{}, err))
 		return err
 	}
+	// The run the press was about is known only now: the token is what carries
+	// it, and a press whose token this newsroom did not write names no run.
+	ev.RunID = verified.RunID
 	err = c.act(ctx, verified)
 	answer := c.bot.Answer(verified, err)
 	if aerr := c.bot.AnswerCallbackQuery(ctx, cb.QueryID, answer); aerr != nil {
@@ -182,10 +207,20 @@ func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery) error 
 	if err != nil {
 		// The operator was told on their own phone, and the log says the same
 		// thing where an operator who did not see the toast can still find it.
+		// The record is written by remember, which turns this error into a
+		// refused record carrying the run the press named.
 		c.log("telegram: press on %s of run %s refused: %v", verified.Action, verified.RunID, err)
 		return err
 	}
 	c.log("telegram: press on %s of run %s from chat %s", verified.Action, verified.RunID, cb.ChatID)
+	// A retry is the one press that costs the newsroom something: it starts work
+	// again. Every other button reads state or decides a run, and is answered.
+	if verified.Action == notify.ActionRetry {
+		ev.Outcome = audit.OutcomeStarted
+	} else {
+		ev.Outcome = audit.OutcomeAnswered
+	}
+	ev.Detail = string(verified.Action)
 	return nil
 }
 

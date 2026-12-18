@@ -11,8 +11,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/telegram"
 	telegramfactory "github.com/Mundo-Dolphins/local-newsroom/internal/telegram/factory"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/workspace"
 )
 
 // telegramCmd is the "newsroom telegram" command: the chat surface (issue #251).
@@ -42,6 +44,14 @@ newsroom's own default profile.
 A run starts only from an explicit command or a confirmed button. Free text is
 never a topic on its own, so a message that arrives minutes into a run costs
 nothing.
+
+Every command and every button press is recorded: which chat, which person, what
+they asked, which run it maps to and what the newsroom answered. An update that
+matches no route is recorded as unhandled rather than dropped. The record lives
+in the workspace and survives log rotation, bounded by telegram.audit_retain_days
+and telegram.audit_max_records:
+
+  newsroom telegram history [--days N] [--chat ID] [--outcome unhandled]
 
   /new <topic>            start a run on a topic
   /recipe <id> key=value  start a run on a recipe
@@ -133,12 +143,35 @@ func doTelegram(cmd *cobra.Command, _ []string) error {
 	// shutdown waits for the cycles this command owns — the same arrangement
 	// newsroom serve uses.
 	session := &tuiApp{App: a}
+
+	// The record of what this surface is asked (issue #253). It gets a store of
+	// its own rather than the app's, because the app's store carries the
+	// configured secret values as exact sanitizer values and the record is a list
+	// of who asked: a chat id is a routing key, and a store that replaced every
+	// configured value wherever it appeared would redact the one field the record
+	// exists to keep. The values that do matter are handed to the recorder, which
+	// replaces them in the two fields that carry what a person typed.
+	logf := func(format string, args ...any) { telegramLogf(cmd, format, args...) }
+	recordStore, err := workspace.NewStore(tgFlags.root)
+	if err != nil {
+		return err
+	}
+	recorder, err := audit.NewRecorder(recordStore, audit.SourceChat, logf, audit.Policy{
+		RetainDays: settings.AuditRetainDays,
+		MaxRecords: settings.AuditMaxRecords,
+	})
+	if err != nil {
+		return err
+	}
+	recorder.WithSecrets(appConfig.SecretValues(nil)...)
+
 	chat, err := telegram.NewChat(telegram.Config{
 		Table:     table,
 		Service:   session,
 		Publisher: newChatPublication(session),
 		Bot:       bot,
-		Logf:      func(format string, args ...any) { telegramLogf(cmd, format, args...) },
+		Logf:      logf,
+		Recorder:  recorder,
 	})
 	if err != nil {
 		return err

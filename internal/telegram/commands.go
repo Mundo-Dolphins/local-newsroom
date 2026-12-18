@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/audit"
 	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
 )
 
@@ -84,11 +85,11 @@ func (c *Chat) startRun(ctx context.Context, t thread, b Binding, topic, recipeI
 	if intent.Recipe != "" {
 		v, err := c.svc.ValidateRecipeInputs(intent.Recipe, b.Profile, inputs)
 		if err != nil {
-			return t.reply(ctx, fmt.Sprintf("<code>%s</code> could not be read: %s",
+			return t.refuse(ctx, fmt.Sprintf("<code>%s</code> could not be read: %s",
 				escapeHTML(intent.Recipe), escapeHTML(err.Error())))
 		}
 		if !v.Valid {
-			return t.reply(ctx, refusedInputs(intent.Recipe, v))
+			return t.refuse(ctx, refusedInputs(intent.Recipe, v))
 		}
 		intent.RecipeInputs = inputs
 		if intent.Format == "" {
@@ -98,8 +99,11 @@ func (c *Chat) startRun(ctx context.Context, t thread, b Binding, topic, recipeI
 
 	id, err := c.svc.StartNewRun(ctx, intent)
 	if err != nil {
-		return t.reply(ctx, startRefused(err))
+		return t.refuse(ctx, startRefused(err))
 	}
+	// The record says the run exists and who asked for it. This is the outcome
+	// that costs model time, so it is the one worth being able to answer for.
+	t.note(audit.OutcomeStarted, id, "run %s started as %s", id, recipeLabel(intent))
 	c.log("telegram: run %s started from %s (%s)", id, b.Describe(), recipeLabel(intent))
 	subject := topic
 	if subject == "" {
@@ -170,11 +174,12 @@ func (c *Chat) runs(ctx context.Context, b Binding) string {
 func (c *Chat) showRun(ctx context.Context, t thread, b Binding, id string, follow bool) error {
 	resolved, err := c.resolveRun(ctx, b, id)
 	if err != nil {
-		return t.reply(ctx, escapeHTML(err.Error()))
+		return t.refuse(ctx, escapeHTML(err.Error()))
 	}
+	t.note("", resolved, "")
 	detail, err := c.svc.RunDetail(ctx, resolved)
 	if err != nil {
-		return t.reply(ctx, fmt.Sprintf("Run <code>%s</code> could not be read: %s",
+		return t.refuse(ctx, fmt.Sprintf("Run <code>%s</code> could not be read: %s",
 			escapeHTML(resolved), escapeHTML(err.Error())))
 	}
 	if !follow {

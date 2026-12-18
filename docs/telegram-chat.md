@@ -1,7 +1,8 @@
 # Asking the newsroom for a run from Telegram
 
-Issue #251. How an operator who is not on the LAN asks for an article or a
-thread, follows it while it runs, and approves it — from a chat.
+Issue #251, and the record of it in [#253](#10-the-record-of-the-conversation).
+How an operator who is not on the LAN asks for an article or a thread, follows
+it while it runs, and approves it — from a chat.
 
 [#250](remote-review.md) is the other half: it pushes a message when a run
 finishes and answers the buttons on it. This is the half that listens for what
@@ -370,7 +371,95 @@ newsroom rather than as a refusal.
 
 ---
 
-## 10. Where the code is
+## 10. The record of the conversation
+
+[#253](https://github.com/Mundo-Dolphins/local-newsroom/issues/253). Every update
+the surface acts on leaves a record, whether or not the newsroom knew what to do
+with it: a command somebody expected to exist should be a trace, not a shrug.
+
+Two sinks, written one after the other. The **log line** goes out first and
+unconditionally, so an operator watching the process sees what arrived even when
+the durable record cannot be written:
+
+```
+audit: at=2026-12-18T12:59:10Z telegram-chat update=1002 chat=191239431 user=191239431 kind=message command="" profile=mundodolphins run="" outcome=refused redacted=1 detail="I only act on commands. A run starts from <code>/new &lt;topic&gt;</code> or <code>/recipe &lt;id&gt;</code>; anything else costs nothing."
+```
+
+The **durable record** is a document in the workspace, at
+`<workspace-root>/state/telegram-chat.json`. It is the same workspace state every
+other artifact uses — atomic, `0600`, and refused rather than written if it
+still holds a credential — which is why the record survives log rotation and
+needs no database to be configured.
+
+### What a record holds
+
+| field | what it says |
+| --- | --- |
+| `time` | when the update arrived, in UTC |
+| `update_id`, `chat_id`, `user_id` | who asked, from where |
+| `kind` | `message` or `callback` |
+| `payload` | the command as typed, slash and all, or the callback's data |
+| `command` | the command name the router matched |
+| `profile` | the author layer the chat is bound to |
+| `run` | the run the update maps to, once one was resolved |
+| `outcome` | `started`, `answered`, `refused` or `unhandled` |
+| `redacted` | how many credentials were replaced |
+| `detail` | what the newsroom said, clipped to 200 runes |
+
+The outcome is a closed set, and `unhandled` is one of its members rather than
+the absence of a record:
+
+| outcome | when |
+| --- | --- |
+| `started` | the newsroom began work — a run started, a stage re-run |
+| `answered` | the newsroom answered the ask |
+| `refused` | the newsroom declined: an unbound chat, a forged press, an approval with no publisher |
+| `unhandled` | no route matched, and the chat was told so |
+
+### What is redacted, and what is not
+
+Message text is recorded because it *is* the question, so it is recorded whole —
+up to 500 runes, clipped with an ellipsis. Anything credential-shaped inside it
+is replaced before the record is written, and so is any configured secret value
+appearing verbatim: a bot token typed into a chat as a bare string has no
+assignment and no header for a pattern to recognise, and the newsroom knows the
+operator's values by name.
+
+What is **not** redacted is the chat and the user id. They are routing keys, not
+credentials, and a record that redacted the person asking would answer nobody's
+question but its own. The same policy is applied again where the record is
+printed, because a file on disk is also a file an operator can edit.
+
+### Reading it
+
+```
+newsroom telegram history                 the last 7 days
+newsroom telegram history --days 30       the last 30 days
+newsroom telegram history --chat 191239431
+newsroom telegram history --outcome unhandled
+```
+
+```
+2026-12-18T12:59:10Z  chat 191239431  user 191239431  hola, como estas token=[REDACTED]  refused — I only act on commands. A run starts from <code>/new &lt;topic&gt;</code> or <code>/recipe &lt;id&gt;</code>; anything else costs nothing.
+2026-12-18T12:59:10Z  chat 191239431  user 191239431  /nonsense  unhandled — I do not know <code>/nonsense</code>.
+newsroom telegram history: 3 record(s) in the last 7 day(s)
+```
+
+`--chat`, `--user`, `--outcome` and `--limit` narrow the read, and the summary
+says how many records the window dropped — so a gap in the list is a record that
+was pruned, not one that was never written.
+
+### How much is kept
+
+`telegram.audit_retain_days` (default 90, ceiling 3650) and
+`telegram.audit_max_records` (default 5000, ceiling 100000) bound the document.
+The bound keeps the **newest** records, and the count of what it removed is part
+of the document rather than of the log line, so it outlives the process that
+first reported it.
+
+---
+
+## 11. Where the code is
 
 | file | what it owns |
 | --- | --- |
@@ -382,11 +471,14 @@ newsroom rather than as a refusal.
 | `internal/telegram/press.go` | button presses |
 | `internal/telegram/render.go` | the messages, and the length ceiling |
 | `internal/telegram/wire_test.go` | the real notifier against a fake Bot API |
+| `internal/audit/audit.go` | the record's shape, its closed set of outcomes |
+| `internal/audit/recorder.go` | the two sinks, the redaction and the bound |
 | `cmd/newsroom/telegram_cmd.go` | `newsroom telegram` |
+| `cmd/newsroom/telegram_history_cmd.go` | `newsroom telegram history` |
 
 ---
 
-## 11. The other half
+## 12. The other half
 
 [#250](remote-review.md) is the review surface: one message when a run finishes,
 buttons that press the API, signed callback tokens, and the endpoint the buttons
