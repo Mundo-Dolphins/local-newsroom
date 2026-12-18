@@ -400,6 +400,156 @@ func TestHandle_RecordsAnApprovalWithTheRunItApproved(t *testing.T) {
 	}
 }
 
+func TestHandle_RecordsAnApprovalTheNewsroomDeclinedWithTheRunItNamed(t *testing.T) {
+	// The run is recorded before the decision is attempted, because an approval
+	// that then fails is the record an operator most needs and the one that would
+	// otherwise name no run at all.
+	svc := baseService()
+	svc.runs = []app.RunInfo{{ID: "run-1", Profile: "javi", Status: "pending_review"}}
+	svc.approveEr = errors.New("the readiness gate is not satisfied")
+	rec := &fakeRecorder{}
+	chat := newRecordingChat(t, svc, &fakeBot{}, rec)
+
+	ask(t, chat, "/approve run-1")
+
+	if len(svc.approved) != 0 {
+		t.Errorf("nothing should have been approved: %+v", svc.approved)
+	}
+	ev := rec.last(t)
+	if ev.Outcome != audit.OutcomeRefused {
+		t.Errorf("outcome = %q, want %q: the newsroom declined the approval", ev.Outcome, audit.OutcomeRefused)
+	}
+	if ev.RunID != "run-1" {
+		t.Errorf("run = %q, want the run the decision was about", ev.RunID)
+	}
+}
+
+func TestHandle_RecordsAnApprovalWithNoPublisherToAsk(t *testing.T) {
+	// A newsroom with no publisher wired refuses before resolving the run, so the
+	// record says refused and names no run: there is nothing to approve.
+	svc := baseService()
+	svc.runs = []app.RunInfo{{ID: "run-1", Profile: "javi", Status: "pending_review"}}
+	table, err := NewTable([]Binding{{ChatID: boundChat, Profile: "javi"}})
+	if err != nil {
+		t.Fatalf("NewTable: %v", err)
+	}
+	rec := &fakeRecorder{}
+	chat, err := NewChat(Config{Table: table, Service: svc, Bot: &fakeBot{}, Recorder: rec})
+	if err != nil {
+		t.Fatalf("NewChat: %v", err)
+	}
+
+	ask(t, chat, "/approve run-1")
+
+	ev := rec.last(t)
+	if ev.Outcome != audit.OutcomeRefused {
+		t.Errorf("outcome = %q, want %q", ev.Outcome, audit.OutcomeRefused)
+	}
+	if ev.RunID != "" {
+		t.Errorf("run = %q, want none: the decision never reached a run", ev.RunID)
+	}
+}
+
+func TestHandle_RecordsARetryWithTheRunItReRan(t *testing.T) {
+	svc := baseService()
+	svc.runs = []app.RunInfo{{ID: "run-1", Profile: "javi", Status: "failed"}}
+	svc.details["run-1"] = app.RunDetail{RunInfo: svc.runs[0]}
+	rec := &fakeRecorder{}
+	chat := newRecordingChat(t, svc, &fakeBot{}, rec)
+
+	ask(t, chat, "/retry research run-1")
+
+	if len(svcOf(chat).retried) != 1 {
+		t.Fatalf("nothing was re-run: %+v", svcOf(chat).retried)
+	}
+	ev := rec.last(t)
+	if ev.RunID != "run-1" {
+		t.Errorf("run = %q, want the run that was re-run", ev.RunID)
+	}
+	if ev.Outcome != audit.OutcomeStarted {
+		t.Errorf("outcome = %q, want %q: a retry starts work again", ev.Outcome, audit.OutcomeStarted)
+	}
+}
+
+func TestHandle_RecordsARetryTheNewsroomDeclined(t *testing.T) {
+	svc := baseService()
+	svc.runs = []app.RunInfo{{ID: "run-1", Profile: "javi", Status: "failed"}}
+	svc.retryEr = errors.New("that stage cannot be re-run")
+	rec := &fakeRecorder{}
+	chat := newRecordingChat(t, svc, &fakeBot{}, rec)
+
+	ask(t, chat, "/retry research run-1")
+
+	ev := rec.last(t)
+	if ev.Outcome != audit.OutcomeRefused {
+		t.Errorf("outcome = %q, want %q: nothing was re-run", ev.Outcome, audit.OutcomeRefused)
+	}
+	// The run is recorded even though the retry failed, for the same reason an
+	// approval that fails is recorded with its run.
+	if ev.RunID != "run-1" {
+		t.Errorf("run = %q, want the run the retry was about", ev.RunID)
+	}
+}
+
+func TestHandle_RecordsACancelWithTheRunItCancelled(t *testing.T) {
+	svc := baseService()
+	svc.inFlight = "run-1"
+	svc.runs = []app.RunInfo{{ID: "run-1", Profile: "javi", Status: "running"}}
+	svc.details["run-1"] = app.RunDetail{RunInfo: svc.runs[0]}
+	rec := &fakeRecorder{}
+	chat := newRecordingChat(t, svc, &fakeBot{}, rec)
+
+	ask(t, chat, "/cancel")
+
+	if svcOf(chat).cancelled == 0 {
+		t.Error("nothing was cancelled")
+	}
+	ev := rec.last(t)
+	// The run cancelled is the one in flight, whether or not the command named it.
+	if ev.RunID != "run-1" {
+		t.Errorf("run = %q, want the run that was in flight", ev.RunID)
+	}
+}
+
+func TestHandle_RecordsAStatusOfARunItCannotResolve(t *testing.T) {
+	rec := &fakeRecorder{}
+	chat := newRecordingChat(t, baseService(), &fakeBot{}, rec)
+
+	ask(t, chat, "/status nosuchrun")
+
+	ev := rec.last(t)
+	if ev.Outcome != audit.OutcomeRefused {
+		t.Errorf("outcome = %q, want %q: no run was read", ev.Outcome, audit.OutcomeRefused)
+	}
+	if ev.RunID != "" {
+		t.Errorf("run = %q, want none: no run was resolved", ev.RunID)
+	}
+	if ev.Command != "/status" {
+		t.Errorf("command = %q, want /status: the command is recorded as it was typed", ev.Command)
+	}
+}
+
+func TestHandle_RecordsAMessageTheSurfaceCouldNotParse(t *testing.T) {
+	// A message that is not a message at all is refused before routing, so the
+	// record carries the chat and the text and no command.
+	rec := &fakeRecorder{}
+	chat := newRecordingChat(t, baseService(), &fakeBot{}, rec)
+
+	if err := chat.Handle(context.Background(), messageUpdate(2, boundChat, "   ")); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	ev := rec.last(t)
+	if ev.Outcome != audit.OutcomeRefused {
+		t.Errorf("outcome = %q, want %q", ev.Outcome, audit.OutcomeRefused)
+	}
+	if ev.Command != "" {
+		t.Errorf("command = %q, want none: the message was never parsed into one", ev.Command)
+	}
+	if ev.Payload != "   " {
+		t.Errorf("payload = %q, want the message that was refused", ev.Payload)
+	}
+}
+
 func TestHandle_RecordsAnApprovalItCouldNotMakeAsRefused(t *testing.T) {
 	svc := baseService()
 	svc.approveEr = errors.New("the run is not waiting for a decision")

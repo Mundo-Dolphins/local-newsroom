@@ -324,6 +324,11 @@ func (c *Chat) dispatch(ctx context.Context, u notify.Update, ev *audit.Event) e
 
 // remember writes the record of one update, when a recorder was configured.
 //
+// An error out of the dispatcher is recorded as refused, whatever the command
+// meant to do: the newsroom did not do what it set out to do. The rule lives
+// here rather than at every exit that returns an error, so the only refusals a
+// route has to say for itself are the ones it answers politely.
+//
 // A record that cannot be written is reported and never fatal. The update has
 // already been answered by the time this runs, so failing here would turn a
 // missing history into a broken conversation — and the log line of the durable

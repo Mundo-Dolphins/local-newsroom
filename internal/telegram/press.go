@@ -113,6 +113,11 @@ func (c *Chat) retry(ctx context.Context, t thread, b Binding, req Request) erro
 		return t.refuse(ctx, fmt.Sprintf("⛔ %s was not re-run for <code>%s</code>: %s",
 			escapeHTML(req.Stage), escapeHTML(resolved), escapeHTML(err.Error())))
 	}
+	// The retry is recorded as started here rather than by the answer that
+	// follows, because a retry is the one command that costs the newsroom
+	// something: work has begun whether or not its state can still be read, and
+	// the record has to say the same thing from either end of the action.
+	t.note(audit.OutcomeStarted, "", "")
 	c.log("telegram: re-running %s of run %s from %s", req.Stage, resolved, b.Describe())
 	detail, derr := c.svc.RunDetail(ctx, resolved)
 	if derr != nil {
@@ -184,8 +189,10 @@ func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery, ev *au
 	verified, err := c.bot.VerifyCallback(cb.Data)
 	if err != nil {
 		// The press is still answered: an unanswered button spins on the
-		// operator's phone whatever the newsroom decided.
-		ev.Outcome = audit.OutcomeRefused
+		// operator's phone whatever the newsroom decided. The record of the
+		// refusal is left to remember, which records any error out of the
+		// dispatcher as refused; saying it twice here would be two rules for one
+		// fact.
 		_ = c.bot.AnswerCallbackQuery(ctx, cb.QueryID, c.bot.Answer(notify.Callback{}, err))
 		return err
 	}
@@ -200,9 +207,9 @@ func (c *Chat) handlePress(ctx context.Context, cb *notify.CallbackQuery, ev *au
 	if err != nil {
 		// The operator was told on their own phone, and the log says the same
 		// thing where an operator who did not see the toast can still find it.
+		// The record is written by remember, which turns this error into a
+		// refused record carrying the run the press named.
 		c.log("telegram: press on %s of run %s refused: %v", verified.Action, verified.RunID, err)
-		ev.Outcome = audit.OutcomeRefused
-		ev.Detail = err.Error()
 		return err
 	}
 	c.log("telegram: press on %s of run %s from chat %s", verified.Action, verified.RunID, cb.ChatID)

@@ -297,6 +297,71 @@ func TestRecord_KeepsTheWindowAndTheCount(t *testing.T) {
 	if !set.Events[0].Time.After(set.Events[1].Time) {
 		t.Error("the record is not newest first")
 	}
+	// The bound keeps the newest records and lets the superseded ones go: a
+	// reader asking "what did this chat ask" wants the last thing asked.
+	kept := map[string]bool{}
+	for _, e := range set.Events {
+		kept[e.Payload] = true
+	}
+	if !kept["a"] || !kept["b"] {
+		t.Errorf("the bound kept %v, want the two newest records", kept)
+	}
+	// The order the document is written in is the order the bound cuts, so the
+	// document itself has to be newest first and not merely read back that way.
+	var doc record
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("unmarshalling the document: %v", err)
+	}
+	if len(doc.Events) != 2 {
+		t.Fatalf("the document holds %d record(s), want the bound of 2", len(doc.Events))
+	}
+	if !doc.Events[0].Time.After(doc.Events[1].Time) {
+		t.Error("the document is not newest first, so the bound would keep the oldest records")
+	}
+}
+
+func TestRecord_WritesTheTimeInOneZone(t *testing.T) {
+	// Every record is placed in UTC, because the record is read weeks later by a
+	// reader that knows nothing of the zone the chat surface ran in. A document
+	// mixing offsets is a document whose window cannot be checked.
+	store, err := workspace.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	rec, err := NewRecorder(store, SourceChat, nil, Policy{})
+	if err != nil {
+		t.Fatalf("NewRecorder: %v", err)
+	}
+	ahead := time.FixedZone("ahead", 10*60*60)
+	stamped := time.Now().In(ahead)
+	e := Event{Time: stamped, Source: SourceChat, Kind: KindMessage, ChatID: "42",
+		Outcome: OutcomeAnswered, Payload: "hola"}
+	if err := rec.Record(context.Background(), e); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+
+	data, err := store.LoadState(RecordFileName)
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if !strings.Contains(string(data), "Z\"") {
+		t.Errorf("the document does not carry the time in UTC: %s", data)
+	}
+	if strings.Contains(string(data), "+10:00") {
+		t.Errorf("the document carries the writing zone: %s", data)
+	}
+
+	set, err := rec.Read(context.Background(), Query{})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	got := set.Events[0].Time
+	if !got.Equal(stamped.UTC()) {
+		t.Errorf("read back %s, want the instant %s", got.UTC(), stamped.UTC())
+	}
+	if got.Location() != time.UTC {
+		t.Errorf("the record came back in %s, want UTC", got.Location())
+	}
 }
 
 func TestRecord_DropsWhatTheWindowNoLongerKeeps(t *testing.T) {
