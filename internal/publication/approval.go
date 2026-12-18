@@ -60,6 +60,12 @@ const (
 	// surface the audit record should be able to tell apart.
 	ApprovalMethodWeb ApprovalMethod = "web"
 
+	// ApprovalMethodTelegram means the approval was given in the Telegram
+	// chat surface (issue #251): the same deliberate confirmation as the
+	// terminal and the browser, from a phone, on a surface the audit record
+	// should be able to tell apart from all of them.
+	ApprovalMethodTelegram ApprovalMethod = "telegram"
+
 	// ApprovalMethodCustom marks a non-standard approval surface.
 	ApprovalMethodCustom ApprovalMethod = "custom"
 )
@@ -69,6 +75,7 @@ var AllApprovalMethods = []ApprovalMethod{
 	ApprovalMethodCLI,
 	ApprovalMethodTUI,
 	ApprovalMethodWeb,
+	ApprovalMethodTelegram,
 	ApprovalMethodManual,
 	ApprovalMethodCustom,
 }

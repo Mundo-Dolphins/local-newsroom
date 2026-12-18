@@ -81,12 +81,6 @@ func (f *fakeBot) last(t *testing.T) (method, body string) {
 	return f.methods[len(f.methods)-1], f.bodies[len(f.methods)-1]
 }
 
-func (f *fakeBot) count() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.methods)
-}
-
 // listenNotifier builds a notifier with no chat of its own: the chat surface
 // answers whoever asked, so it has no destination to default to.
 func listenNotifier(t *testing.T, api *fakeBot, poll time.Duration) *Notifier {

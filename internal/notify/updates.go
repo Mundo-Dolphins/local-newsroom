@@ -72,8 +72,8 @@ type Incoming struct {
 	ChatID string
 	// UserID is the person who sent it ("" when Telegram did not say).
 	UserID string
-	// MessageID is Telegram's ID for the message. The reply is threaded under
-	// it, so a busy chat stays readable.
+	// MessageID is Telegram's ID for the message. An answer is threaded under it,
+	// so a busy chat stays readable.
 	MessageID int
 	// Text is the message text.
 	Text string
@@ -171,6 +171,58 @@ func messageIDOf(m *rawMessage) int {
 		return 0
 	}
 	return m.MessageID
+}
+
+// Webhook is where Telegram is delivering this bot's updates.
+type Webhook struct {
+	// URL is the webhook Telegram posts updates to ("" when none is set).
+	URL string
+	// PendingUpdateCount is how many updates Telegram is holding.
+	PendingUpdateCount int
+	// HasCustomCertificate reports whether Telegram uses a self-signed
+	// certificate for the webhook's host.
+	HasCustomCertificate bool
+}
+
+// WebhookInfo asks Telegram where this bot's updates go.
+//
+// The chat surface asks before it starts polling, because Telegram delivers
+// each update to exactly one place: with a webhook registered, a long poll
+// receives nothing and the newsroom looks healthy while answering nobody. One
+// call at startup turns that silence into a refusal that names the webhook.
+func (n *Notifier) WebhookInfo(ctx context.Context) (Webhook, error) {
+	raw, err := n.call(ctx, n.client, "getWebhookInfo", struct{}{})
+	if err != nil {
+		return Webhook{}, err
+	}
+	var info struct {
+		URL                  string `json:"url"`
+		PendingUpdateCount   int    `json:"pending_update_count"`
+		HasCustomCertificate bool   `json:"has_custom_certificate"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return Webhook{}, fmt.Errorf("notify: reading the webhook info: %w", err)
+	}
+	return Webhook{
+		URL:                  info.URL,
+		PendingUpdateCount:   info.PendingUpdateCount,
+		HasCustomCertificate: info.HasCustomCertificate,
+	}, nil
+}
+
+// SendText sends one HTML message to a named chat and returns its message ID.
+//
+// The chat surface uses it: a chat asks, and the answer belongs in the chat
+// that asked rather than in the newsroom's configured chat. The text is the
+// caller's — escaping it is the caller's job, because a rendered message from a
+// run and a reply to a question are not the same thing to escape.
+// SendText sends one message to one chat and returns its ID.
+//
+// replyTo threads the message under the one it answers, or is 0 when there is
+// nothing to answer. A pushed message about a finished run has nothing to
+// thread under; an answer to a question in a busy chat does.
+func (n *Notifier) SendText(ctx context.Context, chatID, text string, replyTo int) (string, error) {
+	return n.send(ctx, Message{ChatID: chatID, Text: text, ParseMode: ParseModeHTML, ReplyTo: replyTo})
 }
 
 // Edit is a replacement for a message the newsroom already sent.

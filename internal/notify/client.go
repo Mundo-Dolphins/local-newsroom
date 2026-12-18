@@ -23,6 +23,17 @@ type sendMessageBody struct {
 	Text        string          `json:"text"`
 	ParseMode   string          `json:"parse_mode,omitempty"`
 	ReplyMarkup *inlineKeyboard `json:"reply_markup,omitempty"`
+	ReplyTo     *replyTo        `json:"reply_parameters,omitempty"`
+}
+
+// replyTo threads a message under the one it answers.
+//
+// In a chat where several people ask questions, an answer that is not threaded
+// reads as an answer to whichever question was asked last. Threading is how the
+// conversation stays readable; it is optional, so a pushed message with nothing
+// to answer carries no such field.
+type replyTo struct {
+	MessageID int `json:"message_id"`
 }
 
 // inlineKeyboard is the button layout under a message.
@@ -43,6 +54,9 @@ type inlineButton struct {
 // marshalSendMessage renders one message for the wire.
 func marshalSendMessage(m Message) (string, error) {
 	body := sendMessageBody{ChatID: m.ChatID, Text: m.Text, ParseMode: m.ParseMode}
+	if m.ReplyTo > 0 {
+		body.ReplyTo = &replyTo{MessageID: m.ReplyTo}
+	}
 	markup, err := marshalKeyboard(m.Buttons)
 	if err != nil {
 		return "", err

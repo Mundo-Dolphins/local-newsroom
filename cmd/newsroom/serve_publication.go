@@ -64,17 +64,10 @@ func (p *webPublication) PublicationState(ctx context.Context, runID string, pre
 // The audit method says where the human said yes: a browser approval is
 // recorded as a browser approval, never as a terminal one.
 func (p *webPublication) ApprovePublication(ctx context.Context, runID, note string) error {
-	if _, err := p.app.PublicationState(ctx, runID, tui.PublicationOptions{Prepare: true, Preview: true}); err != nil {
+	if err := preparePublicationPlans(ctx, p.app, runID); err != nil {
 		return err
 	}
-	noteText := note
-	if noteText == "" {
-		noteText = "approved in the newsroom web UI"
-	}
-	return p.app.approvePublication(ctx, runID, publishApproval{
-		method: publication.ApprovalMethodWeb,
-		note:   noteText,
-	})
+	return p.app.approvePublicationWithNote(ctx, runID, publication.ApprovalMethodWeb, note, "approved in the newsroom web UI")
 }
 
 // RejectPublication withdraws every approval the run holds, with the
@@ -84,14 +77,51 @@ func (p *webPublication) ApprovePublication(ctx context.Context, runID, note str
 // own RevokeApproval is the only mechanism, because the approval record —
 // not a flag of this server — is what says whether the content may go out.
 func (p *webPublication) RejectPublication(ctx context.Context, runID, note string) error {
-	eng := publish.New(p.app.Store())
+	return revokeRunApprovals(ctx, p.app, runID, note, "rejected in the newsroom web UI")
+}
+
+// preparePublicationPlans writes the plan documents inside the run's own
+// directory and re-runs every destination's dry-run, so a confirmation is
+// judged against the content the rehearsal showed.
+//
+// It is shared by every surface that approves a run because the rehearsal is
+// part of the approval and not part of the confirmation screen: an approval
+// that skips it would be bound to a digest nobody checked. It publishes
+// nothing.
+func preparePublicationPlans(ctx context.Context, a *tuiApp, runID string) error {
+	_, err := a.PublicationState(ctx, runID, tui.PublicationOptions{Prepare: true, Preview: true})
+	return err
+}
+
+// approvePublicationWithNote records an approval from a named surface.
+//
+// The method and the default note travel together because they are the same
+// fact stated twice: the audit record's method field and the note a reader of
+// the record sees. A surface that supplied one without the other would make the
+// record say two things about where the human said yes.
+func (a *tuiApp) approvePublicationWithNote(ctx context.Context, runID string, method publication.ApprovalMethod, note, defaultNote string) error {
+	noteText := strings.TrimSpace(note)
+	if noteText == "" {
+		noteText = defaultNote
+	}
+	return a.approvePublication(ctx, runID, publishApproval{method: method, note: noteText})
+}
+
+// revokeRunApprovals withdraws every approval a run holds, with the operator's
+// note as the recorded reason.
+//
+// Rejecting publishes nothing: it is the opposite of approving. The engine's
+// own RevokeApproval is the only mechanism, because the approval record — not
+// a flag of one surface — is what says whether the content may go out.
+func revokeRunApprovals(ctx context.Context, a *tuiApp, runID, note, defaultNote string) error {
+	eng := publish.New(a.Store())
 	planIDs, err := eng.ListPlanIDs(run.RunID(runID))
 	if err != nil {
 		return fmt.Errorf("listing the publication plans of run %s: %w", runID, err)
 	}
 	reason := strings.TrimSpace(note)
 	if reason == "" {
-		reason = "rejected in the newsroom web UI"
+		reason = defaultNote
 	}
 	revoked := 0
 	for _, planID := range planIDs {

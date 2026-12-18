@@ -1,0 +1,325 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/Mundo-Dolphins/local-newsroom/internal/app"
+	"github.com/Mundo-Dolphins/local-newsroom/internal/notify"
+)
+
+// Service is the newsroom the chat surface drives.
+//
+// It is the same projection internal/webapi makes: the chat transport adds no
+// pipeline logic, so a run started from a phone and a run started from the
+// browser are the same run with the same gates.
+type Service interface {
+	// Profiles lists every profile the newsroom can run under.
+	Profiles() ([]app.ProfileOption, error)
+	// Recipes lists the recipes of one author layer.
+	Recipes(profile string) ([]app.RecipeOption, error)
+	// Recipe reads one recipe of one author layer.
+	Recipe(id, profile string) (app.RecipeDetail, error)
+	// ValidateRecipeInputs resolves a recipe's inputs without starting a run.
+	ValidateRecipeInputs(id, profile string, values map[string]string) (app.RecipeValidation, error)
+
+	// StartNewRun claims and starts a run, returning its ID.
+	StartNewRun(ctx context.Context, intent app.NewRunIntent) (string, error)
+	// ListRuns returns the workspace's runs, most recently updated first.
+	ListRuns(ctx context.Context) ([]app.RunInfo, error)
+	// RunDetail reads one run's full state.
+	RunDetail(ctx context.Context, id string) (app.RunDetail, error)
+	// RetryStage re-runs one stage and continues the run.
+	RetryStage(ctx context.Context, id, stage string) error
+	// Cancel stops the run in flight.
+	Cancel()
+	// InFlight reports the run currently executing ("" when none).
+	InFlight() string
+	// Done is closed when the in-flight cycle reaches a terminal state.
+	Done() <-chan struct{}
+
+	// Review reads one run's readiness to be reviewed.
+	Review(id string) (app.ReviewVerdict, error)
+	// RunArtifact reads one artifact of one run.
+	RunArtifact(id, kind string) (app.RunArtifact, error)
+}
+
+// Publisher is the review surface.
+//
+// The chat marks a run approved and withdraws approvals; it never publishes.
+// That is the rule #250 set for the review surface and the chat surface obeys
+// the same one: the credential that publishes lives in phins-news-bot, and a
+// surface that reached it would be a second way to publish that nobody
+// reviewed.
+type Publisher interface {
+	// ApprovePublication records the approval and starts the publication cycle.
+	ApprovePublication(ctx context.Context, runID, note string) error
+	// RejectPublication withdraws every approval the run holds.
+	RejectPublication(ctx context.Context, runID, note string) error
+}
+
+// Bot is the notification path the chat answers on.
+//
+// It is a seam because the chat's behaviour is worth testing without a network:
+// which chat got the answer, whether a followed run edited one message or sent
+// ten, whether a press was answered at all. *notify.Notifier satisfies it, and
+// the fact that the chat never touches the Bot API directly is what keeps the
+// credential in one place.
+type Bot interface {
+	// SendText answers one chat and returns the message's ID.
+	SendText(ctx context.Context, chatID, text string, replyTo int) (string, error)
+	// EditMessage replaces a message the newsroom sent.
+	EditMessage(ctx context.Context, e notify.Edit) error
+	// AnswerCallbackQuery tells Telegram the press was received.
+	AnswerCallbackQuery(ctx context.Context, queryID, text string) error
+	// VerifyCallback decodes and checks one button token.
+	VerifyCallback(token string) (notify.Callback, error)
+	// Answer renders what the newsroom says back after a press.
+	Answer(cb notify.Callback, err error) string
+	// WebhookInfo reports where Telegram is delivering this bot's updates.
+	WebhookInfo(ctx context.Context) (notify.Webhook, error)
+	// ReceiveUpdates asks for the updates waiting for this bot.
+	ReceiveUpdates(ctx context.Context, offset int64) ([]notify.Update, error)
+	// ChatID is the notification chat, if one is configured.
+	ChatID() string
+}
+
+// The notification path is the chat's Bot.
+var _ Bot = (*notify.Notifier)(nil)
+
+// Config builds the chat surface.
+type Config struct {
+	// Table is the chat → profile table. An empty table answers every chat with
+	// the same refusal, which is the correct behaviour for a newsroom that has
+	// not bound any chat yet.
+	Table *Table
+	// Service is the newsroom.
+	Service Service
+	// Publisher is the review surface (optional: without one, /approve and
+	// /reject say what is missing instead of failing).
+	Publisher Publisher
+	// Bot is the notification path this surface shares.
+	Bot Bot
+	// Logf records what the surface did. Nil discards.
+	Logf func(string, ...any)
+	// Out receives the reply of a chat the operator has not bound, so a
+	// dry-run style start still shows what the newsroom would have answered.
+	// Nil sends it to the chat like any other reply.
+	Out io.Writer
+}
+
+// Chat is the chat surface.
+type Chat struct {
+	table       *Table
+	svc         Service
+	pub         Publisher
+	bot         Bot
+	logf        func(string, ...any)
+	out         io.Writer
+	followEvery time.Duration
+	// pollBackoff is how long to wait after a failed poll.
+	pollBackoff time.Duration
+}
+
+// NewChat builds the chat surface.
+func NewChat(cfg Config) (*Chat, error) {
+	switch {
+	case cfg.Service == nil:
+		return nil, errors.New("telegram: the chat surface needs a newsroom to drive")
+	case cfg.Bot == nil:
+		return nil, errors.New("telegram: the chat surface needs a notification path to answer on")
+	}
+	return &Chat{
+		table:       cfg.Table,
+		svc:         cfg.Service,
+		pub:         cfg.Publisher,
+		bot:         cfg.Bot,
+		logf:        cfg.Logf,
+		out:         cfg.Out,
+		followEvery: DefaultFollowEvery,
+		pollBackoff: DefaultPollBackoff,
+	}, nil
+}
+
+// DefaultFollowEvery is how often a followed run is re-read.
+//
+// The reads are cheap (one manifest on disk) and the *edits* are the thing that
+// is rate limited: the message is only rewritten when the state line changes,
+// which happens at a stage boundary. A run on a Raspberry Pi takes minutes, so
+// a read every few seconds costs nothing and makes a stage appear promptly.
+const DefaultFollowEvery = 3 * time.Second
+
+// Table exposes the chat's binding table.
+func (c *Chat) Table() *Table { return c.table }
+
+// Run polls the bot until the context ends.
+//
+// # Why it does not start while a webhook is registered
+//
+// Telegram delivers each update to exactly one place. A bot with a webhook
+// registered — the review surface of #250, say — never sees a getUpdates call,
+// and the newsroom would sit there answering nothing while looking healthy.
+// One check at startup turns that silence into a refusal that names the
+// webhook.
+func (c *Chat) Run(ctx context.Context) error {
+	if c.table.Len() == 0 {
+		return errors.New("telegram: no chat is bound; add a telegram.bindings entry")
+	}
+	hook, err := c.bot.WebhookInfo(ctx)
+	if err != nil {
+		// The credential is the likeliest thing wrong here: the Bot API answers
+		// 404 to a token it does not recognise, and an operator who has just
+		// typed one needs to be told that rather than "checking failed".
+		return fmt.Errorf("telegram: checking how the bot delivers (a rejected token answers here): %w", err)
+	}
+	if hook.URL != "" {
+		return fmt.Errorf("telegram: the bot delivers to the webhook %s, so long polling would receive nothing; "+
+			"remove the webhook to use the chat surface", hook.URL)
+	}
+	c.log("telegram: listening for %d bound chat(s)", c.table.Len())
+	offset := int64(0)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		updates, err := c.bot.ReceiveUpdates(ctx, offset)
+		if err != nil {
+			// A failed poll is not a reason to stop: Telegram is reachable
+			// again, and a newsroom that exited on the first 502 would be down
+			// until somebody noticed.
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.log("telegram: poll failed: %v", err)
+			if !sleepCtx(ctx, c.pollBackoff) {
+				return ctx.Err()
+			}
+			continue
+		}
+		for _, u := range updates {
+			// The offset advances before the update is handled: an update that
+			// cannot be handled must not be replayed forever, and the operator
+			// is told what went wrong either way.
+			if u.ID >= offset {
+				offset = u.ID + 1
+			}
+			if err := c.Handle(ctx, u); err != nil {
+				c.log("telegram: update %d: %v", u.ID, err)
+			}
+		}
+	}
+}
+
+// DefaultPollBackoff is how long the surface waits after a failed poll.
+//
+// Telegram is reachable again a moment later, so the wait is short; the point is
+// only to avoid hammering an API that is answering 502.
+const DefaultPollBackoff = 5 * time.Second
+
+// Handle answers one update.
+func (c *Chat) Handle(ctx context.Context, u notify.Update) error {
+	if u.Callback != nil {
+		return c.handlePress(ctx, u.Callback)
+	}
+	msg := u.Message
+	if msg == nil {
+		return nil
+	}
+	// One thread per update: every answer to this message is threaded under it.
+	t := thread{c: c, chatID: msg.ChatID, messageID: msg.MessageID}
+	binding, ok := c.table.Resolve(msg.ChatID, msg.UserID)
+	if !ok {
+		// The refusal is the whole point of the table: a chat that is not bound
+		// is told what it would need, rather than running under whatever profile
+		// the newsroom happens to default to.
+		return t.reply(ctx, UnboundChat())
+	}
+	req, err := Parse(msg.Text)
+	if err != nil {
+		return t.reply(ctx, fmt.Sprintf("%s\n\n%s", err, Help()))
+	}
+	switch req.Kind {
+	case KindFreeText:
+		return t.reply(ctx, FreeTextRefused())
+	case KindUnknown:
+		return t.reply(ctx, UnknownCommand(req.Name))
+	case KindHelp:
+		return t.reply(ctx, Help())
+	case KindProfiles:
+		return t.reply(ctx, c.profiles(binding))
+	case KindRecipes:
+		return t.reply(ctx, c.recipes(ctx, binding))
+	case KindSuggest:
+		return t.reply(ctx, c.suggest(ctx, binding, req.Topic))
+	case KindNew:
+		return c.startRun(ctx, t, binding, req.Topic, "", nil)
+	case KindRecipe:
+		return c.startRun(ctx, t, binding, "", req.RecipeID, req.RecipeInputs)
+	case KindRuns:
+		return t.reply(ctx, c.runs(ctx, binding))
+	case KindStatus:
+		return c.showRun(ctx, t, binding, req.RunID, false)
+	case KindFollow:
+		return c.showRun(ctx, t, binding, req.RunID, true)
+	case KindApprove:
+		return c.decide(ctx, t, binding, req.RunID, true)
+	case KindReject:
+		return c.decide(ctx, t, binding, req.RunID, false)
+	case KindRetry:
+		return c.retry(ctx, t, binding, req)
+	case KindCancel:
+		return c.cancel(ctx, t, binding, req.RunID)
+	default:
+		return t.reply(ctx, fmt.Sprintf("%s is not a command this newsroom answers.\n\n%s", req.Kind, Help()))
+	}
+}
+
+// thread is where the answers to one update go.
+//
+// It carries the chat and the message being answered together because an answer
+// that is not threaded under the question it answers reads as the answer to
+// whichever question was asked last. In a group where two people ask in the same
+// minute, that is the wrong run's state on somebody's screen.
+type thread struct {
+	c *Chat
+	// chatID is the conversation the update arrived in.
+	chatID string
+	// messageID is the message being answered (0 when there is nothing to
+	// thread under, as for a press whose message Telegram did not name).
+	messageID int
+}
+
+// reply answers one update, threaded under the message that asked.
+func (t thread) reply(ctx context.Context, text string) error {
+	text = clampReply(text)
+	if t.c.out != nil {
+		if _, err := fmt.Fprintln(t.c.out, text); err != nil {
+			return err
+		}
+	}
+	_, err := t.c.bot.SendText(ctx, t.chatID, text, t.messageID)
+	return err
+}
+
+// log records an event when a logger was configured.
+func (c *Chat) log(format string, args ...any) {
+	if c.logf == nil {
+		return
+	}
+	c.logf(format, args...)
+}
+
+// sleepCtx waits for d, returning false when the context ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
