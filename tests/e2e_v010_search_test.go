@@ -10,12 +10,16 @@
 //  5. a run selecting a paid backend        TestE2E_v010_RunSelectsPaidBackend
 //  6. an exhausted paid quota               TestE2E_v010_PaidBackendQuotaFallsBackToAFreeBackend
 //  7. a refused paid credential             TestE2E_v010_ARejectedCredentialStopsTheChain
+//  8. a run selecting Mojeek                TestE2E_v010_MojeekServesAPaidRun
+//  9. Mojeek's daily limit inside a 200     TestE2E_v010_MojeekDailyLimitAdvancesTheChain
 //
-// Everything runs against the offline fakes: the scrapping-service and Brave
-// fakes in internal/searchtest, the SearXNG fake and the scripted LLM already
-// used by the v0.2 suite, and article fixtures served from a loopback server.
-// No scenario contacts the network, none depends on the wall clock, and none
-// costs money.
+// 10. Mojeek's in-body credential refusal   TestE2E_v010_MojeekRejectedCredentialStopsTheChain
+//
+// Everything runs against the offline fakes: the scrapping-service, Brave
+// and Mojeek fakes in internal/searchtest, the SearXNG fake and the scripted
+// LLM already used by the v0.2 suite, and article fixtures served from a
+// loopback server. No scenario contacts the network, none depends on the
+// wall clock, and none costs money.
 //
 // # What these tests are for
 //
@@ -542,6 +546,184 @@ func TestE2E_v010_ARejectedCredentialStopsTheChain(t *testing.T) {
 	// carries the point.
 	if got := h.freeBackendCalls(search.ProviderSearxNG); got != 0 {
 		t.Errorf("SearXNG served %d queries; a rejected credential must not fall back", got)
+	}
+}
+
+// =============================================================================
+// Scenarios 8–10: Mojeek (issue #261)
+// =============================================================================
+
+// v010MojeekResults answers the v0.10 queries from the article server, so
+// the rest of the pipeline is reachable whatever backend served the query.
+// Mojeek supplies a publication date through `pdate`, so the fixtures carry
+// one — the freshness signal the research stage reads.
+func v010MojeekResults(baseURL string) []searchtest.Result {
+	published := time.Date(2026, 2, 20, 9, 0, 0, 0, time.UTC)
+	out := make([]searchtest.Result, 0, len(v010Queries))
+	for i := range v010Queries {
+		n := strconv.Itoa(i + 1)
+		out = append(out, searchtest.Result{
+			Title:       "Dolphins offseason article " + n,
+			URL:         baseURL + "/test" + n,
+			Snippet:     "Coverage of the Dolphins offseason.",
+			Provider:    search.ProviderMojeek,
+			Rank:        1,
+			Vertical:    "news",
+			PublishedAt: &published,
+		})
+	}
+	return out
+}
+
+// v010MojeekKey is the credential the Mojeek scenarios run against.
+const v010MojeekKey = "mje_live_e2e-test-key"
+
+// startMojeek puts Mojeek in the harness, backed by the fake in
+// internal/searchtest. It returns the fake so a scenario can change what it
+// serves mid-run.
+func (h *v010Harness) startMojeek(t *testing.T) *searchtest.MojeekService {
+	t.Helper()
+	fake := searchtest.NewMojeekService()
+	fake.SetResults(v010MojeekResults(h.articleURL)...)
+	fake.RequireKey(v010MojeekKey)
+	server := fake.Start()
+	t.Cleanup(server.Close)
+
+	h.config.SearchProvider = search.ProviderMojeek
+	h.config.SearchMojeekAPIKey = v010MojeekKey
+	h.config.SearchMojeekURL = server.URL
+	return fake
+}
+
+// assertNoKeyInArtifacts reads every file the run wrote and fails if any of
+// them quotes the credential.
+//
+// Mojeek's key travels in a query parameter, which is the one scheme it
+// publishes, so the URL a request goes out on *does* carry it. What must not
+// happen is the key being written down anywhere the newsroom keeps: the
+// dossier and the files beside it are the run artifacts an operator shares.
+func assertNoKeyInArtifacts(t *testing.T, outputDir, key string) {
+	t.Helper()
+
+	entries, err := os.ReadDir(outputDir)
+	if err != nil {
+		t.Fatalf("reading the run artifacts: %v", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(outputDir, e.Name()))
+		if err != nil {
+			t.Fatalf("reading %s: %v", e.Name(), err)
+		}
+		if strings.Contains(string(content), key) {
+			t.Errorf("the Mojeek API key was written into the run artifact %s", e.Name())
+		}
+	}
+}
+
+// TestE2E_v010_MojeekServesAPaidRun is the Mojeek half of the paid-backend
+// selection: the run's queries go to Mojeek with the credential in the
+// api_key query parameter — the only scheme Mojeek publishes — the free
+// backends are left alone, and the credential never lands in a run artifact.
+func TestE2E_v010_MojeekServesAPaidRun(t *testing.T) {
+	h := v010Setup(t)
+	mojeek := h.startMojeek(t)
+
+	if err := workflow.New(h.config).Run(context.Background()); err != nil {
+		t.Fatalf("the run failed: %v", err)
+	}
+
+	if mojeek.SearchCalls() == 0 {
+		t.Error("Mojeek was selected but never called")
+	}
+	for _, name := range []string{"SearXNG", "scrapping-service"} {
+		if got := h.freeBackendCalls(name); got != 0 {
+			t.Errorf("%s served %d queries although a paid backend was selected", name, got)
+		}
+	}
+	for _, r := range mojeek.Requests() {
+		if !r.Keyed {
+			t.Errorf("Mojeek was called without the configured api_key: %q", r.RawQuery)
+		}
+	}
+
+	dossier := readDossier(t, h.config.OutputPath)
+	if dossier.Topic != v010Topic {
+		t.Errorf("topic = %q, want %q", dossier.Topic, v010Topic)
+	}
+	if len(dossier.Sources) == 0 {
+		t.Error("the dossier has no sources")
+	}
+	assertNoKeyInArtifacts(t, filepath.Dir(h.config.OutputPath), v010MojeekKey)
+}
+
+// TestE2E_v010_MojeekDailyLimitAdvancesTheChain is the scenario #261 exists
+// for. Mojeek reports its daily limit **inside an HTTP 200**, as
+// `status: "ERROR: Daily Limit Reached"`, and publishes no HTTP status
+// codes. An adapter that only inspected the HTTP status would read this as
+// a successful, empty search and freeze the fallback chain for the rest of
+// the run; this test proves the chain advances to a free backend and the
+// run still finishes with sources.
+func TestE2E_v010_MojeekDailyLimitAdvancesTheChain(t *testing.T) {
+	h := v010Setup(t)
+	mojeek := h.startMojeek(t)
+	h.config.SearchProviders = []string{search.ProviderMojeek, search.ProviderSearxNG}
+	// The daily limit is spent for the whole run: every query comes back as
+	// an in-body error inside a 200.
+	mojeek.SetScenario(searchtest.MojeekScenarioDailyLimit)
+
+	if err := workflow.New(h.config).Run(context.Background()); err != nil {
+		t.Fatalf("the run failed: %v", err)
+	}
+
+	if mojeek.SearchCalls() == 0 {
+		t.Error("Mojeek was selected but never called")
+	}
+	if got := h.searxng.count(); got == 0 {
+		t.Error("SearXNG served nothing although Mojeek's daily limit was reached")
+	}
+	if len(readDossier(t, h.config.OutputPath).Sources) == 0 {
+		t.Error("the run produced no sources after falling back")
+	}
+}
+
+// TestE2E_v010_MojeekRejectedCredentialStopsTheChain is the other side of
+// the in-body channel. Mojeek refuses a bad key the same way it reports
+// everything: free text inside a 200. That refusal describes the
+// deployment, not the moment, so the run must fail loudly rather than fall
+// through to a free backend and hide the misconfiguration behind a run that
+// looks like it worked.
+func TestE2E_v010_MojeekRejectedCredentialStopsTheChain(t *testing.T) {
+	h := v010Setup(t)
+	mojeek := h.startMojeek(t)
+	h.config.SearchProviders = []string{search.ProviderMojeek, search.ProviderSearxNG}
+	mojeek.SetScenario(searchtest.MojeekScenarioCredentialRejected)
+
+	err := workflow.New(h.config).Run(context.Background())
+	if err == nil {
+		t.Fatal("the run succeeded although its only credential was refused in-body")
+	}
+
+	var failure *workflow.ResearchFailure
+	if !errors.As(err, &failure) {
+		t.Fatalf("error is %T (%v), want a *workflow.ResearchFailure", err, err)
+	}
+	var reason string
+	for _, qr := range failure.DiscoveryQueryErr {
+		if qr.Status == discovery.QueryStatusFailed {
+			reason = qr.Error
+			break
+		}
+	}
+	if !strings.Contains(strings.ToLower(reason), "authentication") &&
+		!strings.Contains(strings.ToLower(reason), "credential") {
+		t.Errorf("the failure reason %q does not mention the refused credential", reason)
+	}
+
+	if got := h.freeBackendCalls(search.ProviderSearxNG); got != 0 {
+		t.Errorf("SearXNG served %d queries; a refused credential must not fall back", got)
 	}
 }
 
