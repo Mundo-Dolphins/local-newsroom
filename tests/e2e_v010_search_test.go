@@ -11,11 +11,11 @@
 //  6. an exhausted paid quota               TestE2E_v010_PaidBackendQuotaFallsBackToAFreeBackend
 //  7. a refused paid credential             TestE2E_v010_ARejectedCredentialStopsTheChain
 //
-// Everything runs against the offline fakes: the scrapping-service fake in
-// internal/searchtest, a Brave fake that serves the vendor's documented wire
-// shape, the SearXNG fake and the scripted LLM already used by the v0.2 suite,
-// and article fixtures served from a loopback server. No scenario contacts the
-// network, none depends on the wall clock, and none costs money.
+// Everything runs against the offline fakes: the scrapping-service and Brave
+// fakes in internal/searchtest, the SearXNG fake and the scripted LLM already
+// used by the v0.2 suite, and article fixtures served from a loopback server.
+// No scenario contacts the network, none depends on the wall clock, and none
+// costs money.
 //
 // # What these tests are for
 //
@@ -37,7 +37,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -391,146 +390,35 @@ func TestE2E_v010_ServiceFixturesDriveTheRun(t *testing.T) {
 // Scenario 5: a paid backend selected by the operator (issue #191)
 // =============================================================================
 
-// fakeBraveServer serves Brave's Web Search wire shape from a loopback port.
-// It exists so a paid backend can be exercised end to end without a network,
-// an account, or a bill: the point of the scenario is the plumbing around the
-// adapter, and the adapter's own behaviour against Brave's shapes is covered
-// by its unit tests.
-type fakeBraveServer struct {
-	results map[string][]searchResultFixture
-	// quotaCode is served with a 429 when set, reproducing Brave's
-	// quota-exhausted body. It is what makes a paid backend unavailable in a
-	// way the fallback chain can act on.
-	quotaCode string
-	// authCode is served with a 401 when set, reproducing Brave's rejected
-	// subscription token. Unlike a quota it must *stop* the chain: a credential
-	// problem is a misconfiguration, and hiding it behind a working fallback
-	// would leave the operator believing their paid backend is live.
-	authCode string
-	mu       sync.Mutex
-	calls    []string
-	tokens   []string
-}
-
-// ServeHTTP implements http.Handler.
-func (s *fakeBraveServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	s.calls = append(s.calls, r.URL.Query().Get("q"))
-	s.tokens = append(s.tokens, r.Header.Get(braveAPIHeader))
-	quotaCode := s.quotaCode
-	authCode := s.authCode
-	s.mu.Unlock()
-
-	if authCode != "" {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"type": "ErrorResponse",
-			"error": map[string]any{
-				"code":   authCode,
-				"status": 401,
-				"detail": "The provided subscription token is not valid.",
-			},
-		})
-		return
-	}
-
-	if quotaCode != "" {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"type": "ErrorResponse",
-			"error": map[string]any{
-				"code":   quotaCode,
-				"status": 429,
-				"detail": "You have exhausted your monthly quota.",
-			},
-		})
-		return
-	}
-
-	query := r.URL.Query().Get("q")
-	var fixtures []searchResultFixture
-	for q, fixed := range s.results {
-		if strings.Contains(q, query) || strings.Contains(query, q) {
-			fixtures = fixed
-			break
-		}
-	}
-	results := make([]map[string]any, 0, len(fixtures))
-	for _, f := range fixtures {
-		results = append(results, map[string]any{
-			"title":       f.title,
-			"url":         f.url,
-			"description": f.snippet,
-			"page_age":    f.publishedAt.Format(time.RFC3339),
-		})
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"type":  "search",
-		"query": map[string]any{"original": query},
-		"web":   map[string]any{"type": "search", "results": results},
-	})
-}
-
-// searchCalls returns the queries the fake served, in order.
-func (s *fakeBraveServer) searchCalls() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.calls...)
-}
-
-// tokens returns the credentials the fake was sent, in order.
-func (s *fakeBraveServer) tokensSent() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.tokens...)
-}
-
-// setQuotaCode makes every subsequent request report Brave's quota error.
-func (s *fakeBraveServer) setQuotaCode(code string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.quotaCode = code
-}
-
-// setAuthCode makes every subsequent request reject the credential.
-func (s *fakeBraveServer) setAuthCode(code string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.authCode = code
-}
-
-// braveAPIHeader is the header Brave reads the subscription token from.
-const braveAPIHeader = "X-Subscription-Token"
-
 // v010BraveResults answers the v0.10 queries from the article server, so the
 // rest of the pipeline is reachable whatever backend served the query.
-func v010BraveResults(baseURL string) map[string][]searchResultFixture {
-	out := make(map[string][]searchResultFixture, len(v010Queries))
-	for i, q := range v010Queries {
+func v010BraveResults(baseURL string) []searchtest.Result {
+	published := time.Date(2026, 2, 20, 9, 0, 0, 0, time.UTC)
+	out := make([]searchtest.Result, 0, len(v010Queries))
+	for i := range v010Queries {
 		n := strconv.Itoa(i + 1)
-		out[q] = []searchResultFixture{{
-			id:          n,
-			url:         baseURL + "/test" + n,
-			title:       "Dolphins offseason article " + n,
-			snippet:     "Coverage of the Dolphins offseason.",
-			provider:    search.ProviderBrave,
-			rank:        1,
-			publishedAt: time.Date(2026, 2, 20, 9, 0, 0, 0, time.UTC),
-		}}
+		out = append(out, searchtest.Result{
+			Title:       "Dolphins offseason article " + n,
+			URL:         baseURL + "/test" + n,
+			Snippet:     "Coverage of the Dolphins offseason.",
+			Provider:    search.ProviderBrave,
+			Rank:        1,
+			Vertical:    "news",
+			PublishedAt: &published,
+		})
 	}
 	return out
 }
 
-// startBrave puts a paid backend in the harness. It returns the fake so a
-// scenario can change what it serves mid-run.
-func (h *v010Harness) startBrave(t *testing.T) *fakeBraveServer {
+// startBrave puts a paid backend in the harness, backed by the Brave fake in
+// internal/searchtest. It returns the fake so a scenario can change what it
+// serves mid-run.
+func (h *v010Harness) startBrave(t *testing.T) *searchtest.BraveService {
 	t.Helper()
-	fake := &fakeBraveServer{results: v010BraveResults(h.articleURL)}
-	server := httptest.NewServer(fake)
+	fake := searchtest.NewBraveService()
+	fake.SetResults(v010BraveResults(h.articleURL)...)
+	fake.RequireKey("bsk_live_e2e-test-key")
+	server := fake.Start()
 	t.Cleanup(server.Close)
 
 	h.config.SearchProvider = search.ProviderBrave
@@ -556,7 +444,7 @@ func TestE2E_v010_RunSelectsPaidBackend(t *testing.T) {
 		t.Fatalf("the run failed: %v", err)
 	}
 
-	if len(brave.searchCalls()) == 0 {
+	if brave.SearchCalls() == 0 {
 		t.Error("Brave was selected but never called")
 	}
 	for _, name := range []string{"SearXNG", "scrapping-service"} {
@@ -565,10 +453,9 @@ func TestE2E_v010_RunSelectsPaidBackend(t *testing.T) {
 		}
 	}
 
-	tokens := brave.tokensSent()
-	for _, token := range tokens {
-		if token != "bsk_live_e2e-test-key" {
-			t.Fatalf("Brave was sent token %q in %s, want the configured one", token, braveAPIHeader)
+	for _, r := range brave.Requests() {
+		if r.Token != "bsk_live_e2e-test-key" {
+			t.Fatalf("Brave was sent token %q in %s, want the configured one", r.Token, searchtest.DefaultBraveAPIHeader)
 		}
 	}
 
@@ -593,15 +480,15 @@ func TestE2E_v010_PaidBackendQuotaFallsBackToAFreeBackend(t *testing.T) {
 	h := v010Setup(t)
 	brave := h.startBrave(t)
 	h.config.SearchProviders = []string{search.ProviderBrave, search.ProviderSearxNG}
-	// The quota runs out after the first query, so the run must both use the
+	// The quota is spent for the whole run, so the run must both reach the
 	// paid backend and survive its exhaustion.
-	brave.setQuotaCode("QUOTA_LIMITED")
+	brave.SetScenario(searchtest.BraveScenarioQuotaExhausted)
 
 	if err := workflow.New(h.config).Run(context.Background()); err != nil {
 		t.Fatalf("the run failed: %v", err)
 	}
 
-	if len(brave.searchCalls()) == 0 {
+	if brave.SearchCalls() == 0 {
 		t.Error("Brave was selected but never called")
 	}
 	if got := h.searxng.count(); got == 0 {
@@ -625,7 +512,7 @@ func TestE2E_v010_ARejectedCredentialStopsTheChain(t *testing.T) {
 	h := v010Setup(t)
 	brave := h.startBrave(t)
 	h.config.SearchProviders = []string{search.ProviderBrave, search.ProviderSearxNG}
-	brave.setAuthCode("SUBSCRIPTION_NOT_FOUND")
+	brave.SetScenario(searchtest.BraveScenarioCredentialRejected)
 
 	err := workflow.New(h.config).Run(context.Background())
 	if err == nil {

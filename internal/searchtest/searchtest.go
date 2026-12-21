@@ -1,5 +1,6 @@
 // Package searchtest provides offline fakes for the search backends the
-// newsroom talks to.
+// newsroom talks to: the scrapping-service search API (Service, in
+// searchtest.go) and the Brave Search API (BraveService, in brave.go).
 //
 // # Why a package and not a helper inside a _test.go file
 //
@@ -18,6 +19,12 @@
 // means the tests exercise the adapter, the JSON decoding, the error
 // classification and the capability reduction exactly as they do in
 // production, with no network involved.
+//
+// The paid backends' fakes live beside this one for the same reason the
+// scrapping-service fake is a package: the end-to-end suite in tests/ needs
+// them, and a fake shared across test packages cannot live in a _test.go
+// file. Each fake also carries a contract test that points the real adapter
+// at it, so the fake and the adapter cannot drift apart unnoticed.
 //
 // # What it deliberately does not do
 //
