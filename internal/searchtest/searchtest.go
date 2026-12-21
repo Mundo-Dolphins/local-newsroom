@@ -1,6 +1,7 @@
 // Package searchtest provides offline fakes for the search backends the
 // newsroom talks to: the scrapping-service search API (Service, in
-// searchtest.go) and the Brave Search API (BraveService, in brave.go).
+// searchtest.go), the Brave Search API (BraveService, in brave.go) and the
+// Mojeek Search API (MojeekService, in mojeek.go).
 //
 // # Why a package and not a helper inside a _test.go file
 //
